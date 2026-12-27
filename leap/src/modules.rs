@@ -2025,8 +2025,12 @@ impl Modules {
         }
     }
     /// Dependency axiom views are made only as the modules read them.
-    fn read(dir: &Path, names: &mut Names, env: &Env) -> Modules {
-        let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap_or_else(|e| panic!("{f}: {e}"));
+    pub(crate) fn read(dir: &Path, names: &mut Names, env: &Env) -> Modules {
+        Self::read_with_stop(dir, names, env, || false).expect("uninterrupted module read")
+    }
+
+    pub(crate) fn read_with_stop(dir: &Path, names: &mut Names, env: &Env, stop: impl Fn() -> bool) -> Option<Modules> {
+        let read = |f: &str| String::from_utf8(crate::snapshot_read(&dir.join(f)).unwrap_or_else(|e| panic!("{f}: {e}"))).expect("module text");
         let module_names: Vec<Name> = read("modules.txt").lines().map(|m| crate::meta::discr::parse_name(names, m)).collect();
         let by_name: crate::shared::LayeredCopyMap<Name, u32> = module_names.iter().enumerate().map(|(i, &m)| (m, i as u32)).collect::<FxHashMap<_, _>>().into();
         let imports: Vec<crate::shared::Shared<Vec<Import>>> = read("imports.txt")
@@ -2061,6 +2065,7 @@ impl Modules {
             adopted.entry(i).or_default().push((m, Exported::AsIs));
         }
         for (k, line) in read("visibility.jsonl").lines().enumerate() {
+            if k % 16 == 0 && stop() { return None; }
             let v: Value = serde_json::from_str(line).expect("visibility.jsonl");
             is_module.push(v["module"].as_bool().expect("visibility.jsonl"));
             for (key, f) in [("absent", Exported::Absent), ("axioms", Exported::Axiom)] {
@@ -2087,7 +2092,7 @@ impl Modules {
         let by_module = ModuleConstIndex::from_owners(of_const.iter().copied(), module_names.len());
         let base_lossy_until = if Self::is_lossy_snapshot(dir) { module_names.len() as u32 } else { 0 };
         let lossy_stand_ins = Self::read_lossy_modules(dir, &by_name, names).into();
-        Modules { current: None, closures: Default::default(), headers: Default::default(), server: Default::default(), names: module_names.into(), by_name: by_name.into(), imports: imports.into(), is_module: is_module.into(), of_const: of_const.into(), by_module, form: form.into(), axioms: Axioms::from_indices(deferred_axioms), adopted_bits: build_adopted_bits(&adopted), adopted: adopted.into(), base_lossy_until, lossy_stand_ins, adopted_exact_ty: Default::default(), state_gen: next_module_id(), graph_gen: next_module_id() }
+        Some(Modules { current: None, closures: Default::default(), headers: Default::default(), server: Default::default(), names: module_names.into(), by_name: by_name.into(), imports: imports.into(), is_module: is_module.into(), of_const: of_const.into(), by_module, form: form.into(), axioms: Axioms::from_indices(deferred_axioms), adopted_bits: build_adopted_bits(&adopted), adopted: adopted.into(), base_lossy_until, lossy_stand_ins, adopted_exact_ty: Default::default(), state_gen: next_module_id(), graph_gen: next_module_id() })
     }
     fn is_lossy_snapshot(dir: &Path) -> bool {
         match crate::env::export_format(dir) {
@@ -2098,6 +2103,7 @@ impl Modules {
         }
     }
     fn read_lossy_modules(dir: &Path, by_name: &crate::shared::LayeredCopyMap<Name, u32>, names: &mut Names) -> rustc_hash::FxHashSet<u32> {
+        if crate::embedded_session() { return Default::default(); }
         let Ok(text) = std::fs::read_to_string(dir.join(crate::build::deps::LOSSY_MODULES)) else {
             return Default::default();
         };

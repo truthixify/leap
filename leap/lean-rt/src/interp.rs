@@ -394,7 +394,10 @@ impl Stack {
     #[inline(always)]
     fn push(&mut self, n: u32) -> R<*mut u64> {
         if self.top + n as usize > self.cap {
+            #[cfg(feature = "host")]
             crate::segv::stack_overflow();
+            #[cfg(not(feature = "host"))]
+            return Err(Trap("interpreter stack limit exceeded".into()));
         }
         // SAFETY: `self.top + n <= self.cap` within the `mmap` reservation at `self.base`.
         let fp = unsafe { self.base.add(self.top) };
@@ -5286,6 +5289,8 @@ impl<H: Host> Rt<H> {
     /// Report a segmentation fault on this thread with its running IR functions, a stack overflow as stock Lean does,
     /// and let any other take its default action ([`crate::segv`]); `self` must stay in place.
     pub fn install_segv_handler(&self) {
+        #[cfg(feature = "host")]
+        {
         fn names<H: Host>(p: *const ()) -> String {
             // SAFETY: `p` is the pinned `&Rt<H>` registered with `crate::segv::install` on this thread.
             let rt = unsafe { &*(p as *const Rt<H>) };
@@ -5296,6 +5301,7 @@ impl<H: Host> Rt<H> {
             WATCH.store(usize::from_str_radix(w.trim_start_matches("0x"), 16).unwrap(), std::sync::atomic::Ordering::Relaxed);
         }
         crate::segv::install(self as *const Self as *const (), names::<H>);
+        }
     }
 }
 
@@ -5479,6 +5485,7 @@ mod tests {
                 "overflow" => { deep(0); }
                 "fiber guard" => {
                     let stack = crate::tasks::fiber::Stack::new();
+                    #[cfg(feature = "host")]
                     crate::segv::run_on(Some(stack.guard()));
                     // SAFETY: isolated child process intentionally faulting on the fiber stack guard page.
                     unsafe { std::ptr::write_volatile((stack.guard().1 - 8) as *mut u64, 1) };

@@ -60,6 +60,7 @@ impl RootKernels {
     fn key(&self, modules: Option<&crate::modules::Modules>) -> Option<u32> {
         modules.and_then(|m| m.current).filter(|r| self.roots.contains_key(r))
     }
+    #[cfg(feature = "host")]
     /// The kernel of `key`'s environment: the waiting one, or for a root seen first a new one.
     fn take(&mut self, key: Option<u32>) -> crate::kernel::worker::BuildKernel {
         if let Some(kernel) = self.waiting.remove(&key) {
@@ -576,8 +577,12 @@ impl Meta {
             inner.assign_epoch = self.assign_epoch + 1;
         }
         inner.last_lassign_change = inner.imv_epoch();
+        #[cfg(not(feature = "host"))]
+        let kernels = None;
+        #[cfg(feature = "host")]
         // An import root's environment checks with the root's kernel, the others with the module's.
         let (from, to) = (inner.root_kernels.key(self.modules.as_ref()), inner.root_kernels.key(env.modules.as_ref()));
+        #[cfg(feature = "host")]
         let kernels = (from != to && inner.kernel.is_some()).then(|| {
             let caller = inner.kernel.take().expect("the caller's kernel");
             inner.root_kernels.waiting.insert(from, caller);

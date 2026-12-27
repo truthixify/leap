@@ -33,10 +33,20 @@ pub fn run<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
         .unwrap_or_else(|_| std::process::exit(101))
 }
 
+#[cfg(feature = "embedded")]
+pub(crate) fn start_session() {
+    let base = here();
+    BASE.set(base);
+    THREAD_BASE.set(base);
+}
+
 /// Whether the stack is within the limit; past it, records that it was exceeded.
 pub fn ok() -> bool {
     let base = BASE.with(|b| b.get());
-    if base == 0 || base.saturating_sub(here()) <= LIMIT {
+    let limit = LIMIT;
+    #[cfg(feature = "embedded")]
+    let limit = if crate::embedded::isolated() { 20 << 20 } else { limit };
+    if base == 0 || base.saturating_sub(here()) <= limit {
         return true;
     }
     EXCEEDED.with(|e| e.set(true));

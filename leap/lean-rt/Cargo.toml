@@ -7,7 +7,7 @@ license = "Apache-2.0"
 description = "Lean 4.35's runtime object model, .olean/.ir reader and IR interpreter, part of leap"
 
 [dependencies]
-leap-sys = { path = "../leap-sys" }
+leap-sys = { path = "../leap-sys", default-features = false }
 libc = "0.2"
 blake3 = "1"
 num-bigint = "0.4"
@@ -23,6 +23,8 @@ smallvec = "1"
 blake3 = "1"
 
 [features]
+default = ["host"]
+host = ["leap-sys/host"]
 # Freed objects keep their memory with a poisoned header, and reference counting, field reads, `case` and borrowed
 # parameters check that the objects they touch are live (a violation raises SIGSEGV for the frame report).
 rc-check = []

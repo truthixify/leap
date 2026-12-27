@@ -52,7 +52,9 @@ pub struct Levels(pub u32);
 pub const HAS_MVAR: u8 = 1;
 pub const HAS_PARAM: u8 = 2;
 
-type LevelVec<T> = MapVec<T, { u32::MAX as usize + 1 }>;
+// Reserving the full u32 namespace for each table exceeds mobile address-space limits.
+const LEVEL_CAP: usize = if cfg!(feature = "host") { u32::MAX as usize + 1 } else { 1 << 22 };
+type LevelVec<T> = MapVec<T, LEVEL_CAP>;
 
 #[derive(Clone)]
 struct LevelPrefix {
@@ -348,6 +350,7 @@ impl LevelStore {
         if let Some(p) = self.find_level(h, n) && self.is_lasting(p) {
             return Some(p);
         }
+        if self.pnodes.len() == LEVEL_CAP { return None; }
         let p = Level(PERSIST_BASE.checked_add(u32::try_from(self.persisted_len().0).ok()?)?);
         let f = self.node_flags(n);
         self.pnodes.push_shared(n);
@@ -409,6 +412,7 @@ impl LevelStore {
         }
         let h = Self::hash_levels(ls);
         if let Some(p) = self.find_list(h, ls) && self.list_is_lasting(p) { return Some(p); }
+        if self.plists.len() == LEVEL_CAP || ls.len() > LEVEL_CAP - self.plist_data.len() { return None; }
         let id = Levels(PERSIST_BASE.checked_add(u32::try_from(self.persisted_len().1).ok()?)?);
         let start = u32::try_from(self.plist_data.len()).ok()?;
         let len = u32::try_from(ls.len()).ok()?;
@@ -1028,6 +1032,38 @@ pub fn name_cmp(names: &Names, a: Name, b: Name) -> std::cmp::Ordering {
 #[cfg(test)]
 mod publication_tests {
     use super::*;
+
+    #[cfg(not(feature = "host"))]
+    #[test]
+    fn embedded_level_tables_respect_the_mapped_array_limit() {
+        fn capacity<T: Copy, const N: usize>(_: &MapVec<T, N>) -> usize { N }
+        let store = LevelStore::new();
+        assert!(capacity(&store.nodes) <= 1 << 22);
+        assert!(capacity(&store.plist_data) <= 1 << 22);
+    }
+
+    #[cfg(not(feature = "host"))]
+    #[test]
+    fn exhausted_persistent_tables_refuse_new_values_without_partial_writes() {
+        let store = LevelStore::new();
+        const { assert!(LEVEL_CAP <= 1 << 22); }
+        let saved = store.intern_persisted_shared(LNode::Param(Name(8))).unwrap();
+        let row = store.intern_list_persisted_shared(&[saved]).unwrap();
+        for _ in store.pnodes.len()..LEVEL_CAP { store.pnodes.push_shared(LNode::Zero); }
+        let flags = store.pflags.len();
+        assert_eq!(store.intern_persisted_shared(LNode::Param(Name(8))), Some(saved));
+        assert_eq!(store.intern_persisted_shared(LNode::Param(Name(9))), None);
+        assert_eq!(store.pflags.len(), flags);
+        for _ in store.plist_data.len()..LEVEL_CAP - 1 { store.plist_data.push_shared(saved); }
+        assert_eq!(store.intern_list_persisted_shared(&[saved, saved]), None);
+        assert_eq!(store.plist_data.len(), LEVEL_CAP - 1);
+        assert_eq!(store.plists.len(), 1);
+        assert_eq!(store.plist_flags.len(), 1);
+        for _ in store.plists.len()..LEVEL_CAP { store.plists.push_shared((0, 0)); }
+        assert_eq!(store.intern_list_persisted_shared(&[LevelStore::ZERO]), None);
+        assert_eq!(store.plist_data.len(), LEVEL_CAP - 1);
+        assert_eq!(store.intern_list_persisted_shared(&[saved]), Some(row));
+    }
 
     #[test]
     fn a_level_branch_interns_against_its_own_prefix_and_rewinds_its_scratch() {

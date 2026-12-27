@@ -326,6 +326,7 @@ fn switch_to<H: Host>(rt: &mut Rt<H>, next: usize) {
     rt.tasks.sched.current = next;
     let save: *mut fiber::Sp = &mut rt.tasks.sched.fibers[cur].as_mut().unwrap().sp;
     let to = rt.tasks.sched.fibers[next].as_ref().unwrap().sp;
+    #[cfg(feature = "host")]
     crate::segv::run_on(rt.tasks.sched.fibers[next].as_ref().unwrap().stack.as_ref().map(|s| s.guard()));
     unsafe { fiber::switch(save, to) };
     resumed(rt);
@@ -1110,6 +1111,7 @@ thread_local! {
     static ALARMS: std::cell::RefCell<rustc_hash::FxHashMap<usize, (usize, std::rc::Rc<std::cell::Cell<bool>>)>> = std::cell::RefCell::new(Default::default());
 }
 
+#[cfg(feature = "host")]
 extern "C" fn on_alarm<H: Host>(h: *mut c_void) {
     let addr = crate::prims::uv::UvHandle::of_callback(h).addr();
     let Some((f, fired)) = ALARMS.with(|a| a.borrow_mut().remove(&addr)) else { return };
@@ -1120,6 +1122,10 @@ extern "C" fn on_alarm<H: Host>(h: *mut c_void) {
     });
 }
 /// Suspend the running task for `ms` milliseconds, the others running meanwhile.
+#[cfg(not(feature = "host"))]
+pub fn sleep<H: Host>(_: &mut Rt<H>, _: u64) -> R<()> { crate::interp::trap("timers require the host runtime") }
+
+#[cfg(feature = "host")]
 pub fn sleep<H: Host>(rt: &mut Rt<H>, ms: u64) -> R<()> {
     let h = match crate::prims::uv::UvHandle::timer() {
         Ok(h) => h,

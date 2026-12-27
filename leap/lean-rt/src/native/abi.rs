@@ -427,6 +427,10 @@ pub(crate) unsafe fn encoded_at(p: *const u8) -> &'static [u8] {
 enum Advice { ReadOnTouch, ReleaseCode }
 
 /// Advise the segments of the permanently loaded native library containing `addr`.
+#[cfg(not(target_os = "linux"))]
+fn advise_library(_: usize, _: Advice) {}
+
+#[cfg(target_os = "linux")]
 fn advise_library(addr: usize, advice: Advice) {
     unsafe extern "C" fn each(info: *mut libc::dl_phdr_info, _: usize, data: *mut libc::c_void) -> libc::c_int {
         // SAFETY: `dl_iterate_phdr` passes a loaded object's program headers and our live request.

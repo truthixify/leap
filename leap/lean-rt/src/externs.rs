@@ -3,7 +3,9 @@
 //! implementation is known to meet the Lean constant. The interpreter's primitives are registered from this table
 //! only ([`register`]); the host's externs use the same [`Extern`] rows.
 use crate::interp::{Host, Own, Prim, Rt};
+#[cfg(feature = "host")]
 use crate::prims::{array, compacted, io, llvm, num, string, sys, uv};
+#[cfg(feature = "host")]
 use crate::tasks;
 
 /// The Lean constant an extern implements.
@@ -51,6 +53,10 @@ pub fn e<H: Host>(symbol: &'static str, lean: &'static str, model: Model, imp: P
 }
 
 /// The runtime's externs, by Lean constant.
+#[cfg(not(feature = "host"))]
+pub fn table<H: Host>() -> Vec<Extern<H>> { Vec::new() }
+
+#[cfg(feature = "host")]
 pub fn table<H: Host>() -> Vec<Extern<H>> {
     use Model::*;
     vec![

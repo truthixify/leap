@@ -259,19 +259,14 @@ fn slot(h: u64, len: usize) -> usize {
     (h.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32) as usize & (len - 1)
 }
 
-#[repr(align(64))]
-struct AlignedEmpty([u8; 64]);
-static ALIGNED_EMPTY: AlignedEmpty = AlignedEmpty([0; 64]);
-
-fn map(path: &Path) -> &'static [u8] {
-    let f = std::fs::File::open(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+fn map_table(path: &Path) -> TableSlice {
+    let f = crate::snapshot_file(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     if f.metadata().unwrap_or_else(|e| panic!("{}: {e}", path.display())).len() == 0 {
-        return &ALIGNED_EMPTY.0[..0];
+        return TableSlice::Static(&[]);
     }
     let m = crate::artifact::map_immutable(&f).expect("mmap");
     m.advise(memmap2::Advice::Random).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    let m: &'static memmap2::Mmap = Box::leak(Box::new(m));
-    &m[..]
+    TableSlice::Mapped(Arc::new(m))
 }
 
 impl Names {
@@ -781,26 +776,26 @@ impl Names {
         };
         n
     }
-    /// The names `save` wrote to `dir`, mapped (leaking hash table mmaps for process-lifetime snapshots).
+    /// Map the names `save` wrote to `dir`.
     pub fn map_base(dir: &Path) -> Names {
-        let nodes = MapVec::of_file(&dir.join("name_nodes.bin"));
-        let syms = StrTable::of_files(&dir.join("sym_bytes.bin"), &dir.join("sym_end.bin"));
+        let file = |name: &str| crate::snapshot_file(&dir.join(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let nodes = MapVec::from_file(&file("name_nodes.bin"));
+        let syms = StrTable::from_files(&file("sym_bytes.bin"), &file("sym_end.bin"));
         let base = Base {
-            name_table: TableSlice::Static(bytemuck::cast_slice(map(&dir.join("name_table.bin")))),
-            sym_table: TableSlice::Static(bytemuck::cast_slice(map(&dir.join("sym_table.bin")))),
+            name_table: map_table(&dir.join("name_table.bin")),
+            sym_table: map_table(&dir.join("sym_table.bin")),
             names: nodes.len(),
             symbols: syms.len(),
         };
         Names {
             base,
             nodes,
-            depth: MapVec::of_file(&dir.join("name_depth.bin")),
+            depth: MapVec::from_file(&file("name_depth.bin")),
             syms,
             ..Default::default()
         }
     }
-    /// Like [`Self::map_base`], but owns its hash-table mappings so dropping the returned [`Names`]
-    /// unmaps every file cleanly. Validates node/depth/symbol/hash-table invariants and returns `None`
+    /// Like [`Self::map_base`], validating node/depth/symbol/hash-table invariants. Returns `None`
     /// if any required file is missing or malformed.
     pub fn try_open_base(dir: &Path) -> Option<Names> {
         let map_table = |path: std::path::PathBuf| -> Option<TableSlice> {

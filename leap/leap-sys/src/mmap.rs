@@ -9,7 +9,10 @@ use std::path::Path;
 use std::sync::{Arc, Once};
 
 /// The default capacity of a [`MapVec`].
+#[cfg(feature = "host")]
 pub const MAPVEC_CAP: usize = 1 << 30;
+#[cfg(not(feature = "host"))]
+pub const MAPVEC_CAP: usize = 1 << 22;
 
 struct MapAllocation<T: Copy> {
     ptr: *mut T,
@@ -35,19 +38,23 @@ impl<T: Copy> Drop for MapAllocation<T> {
 
 impl<T: Copy> MapAllocation<T> {
     fn reserve(cap: usize) -> Arc<Self> {
+        assert!(align_of::<T>() <= page_size(), "mapped elements must fit the OS page alignment");
         let bytes = cap.checked_mul(size_of::<T>()).expect("mapped array size");
+        let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS;
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        let flags = flags | libc::MAP_NORESERVE;
         // SAFETY: an anonymous private mapping, owned by the allocation; pages are committed when written.
         let p = unsafe {
             libc::mmap(
                 std::ptr::null_mut(),
                 bytes,
                 libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
+                flags,
                 -1,
                 0,
             )
         };
-        assert!(p != libc::MAP_FAILED, "reserving a mapped array");
+        assert!(p != libc::MAP_FAILED, "reserving {bytes} bytes for a mapped array: {}", io::Error::last_os_error());
         Arc::new(Self { ptr: p.cast(), bytes, file: None })
     }
 
@@ -83,36 +90,43 @@ impl<T: Copy> MapAllocation<T> {
 
     /// Return whole pages in `[min_byte, end_byte)` of this private mapping to the OS; returns the OS page size.
     fn release_pages(&self, min_byte: usize, end_byte: usize) -> usize {
-        // SAFETY: `sysconf` queries the OS page size; `madvise` operates on whole pages of this private mapping
-        // strictly beyond the live prefix (`T: Copy`, no drop glue).
-        unsafe {
-            let page = libc::sysconf(libc::_SC_PAGESIZE);
-            assert!(page > 0, "the OS page size");
-            let page = page as usize;
-            let begin = min_byte.div_ceil(page) * page;
-            let end = end_byte.div_ceil(page) * page;
-            if begin < end {
-                let result = libc::madvise((self.ptr as *mut u8).add(begin).cast(), end - begin, libc::MADV_DONTNEED);
-                assert_eq!(result, 0, "release unused term pages: {}", io::Error::last_os_error());
+        let page = page_size();
+        let begin = min_byte.div_ceil(page) * page;
+        let end = end_byte / page * page;
+        if begin < end {
+            assert!(end <= self.bytes);
+            // SAFETY: only whole, unused pages of this private reservation are replaced. Neither
+            // the live prefix nor the adjacent persistent segment shares one of these pages.
+            unsafe {
+                let addr = (self.ptr as *mut u8).add(begin).cast();
+                #[cfg(any(target_os = "linux", target_os = "android"))]
+                {
+                    let result = libc::madvise(addr, end - begin, libc::MADV_DONTNEED);
+                    assert_eq!(result, 0, "release unused term pages: {}", io::Error::last_os_error());
+                }
+                #[cfg(not(any(target_os = "linux", target_os = "android")))]
+                {
+                    // MADV_DONTNEED can retain the old contents on these systems.
+                    let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED;
+                    let p = libc::mmap(addr, end - begin, libc::PROT_READ | libc::PROT_WRITE, flags, -1, 0);
+                    assert_eq!(p, addr, "replace unused term pages: {}", io::Error::last_os_error());
+                }
             }
-            page
         }
+        page
     }
 }
 
-/// The host's page size, which `mmap`'s file offsets and `madvise`'s addresses are multiples of. x86-64 has 4 KiB pages;
-/// an AArch64 kernel is built with 4, 16 or 64 KiB ones and says which in the auxiliary vector (`AT_PAGESZ`).
+/// The host's page size, which `mmap` file offsets and `madvise` addresses must be aligned to.
 #[inline]
 pub fn page_size() -> usize {
     if cfg!(target_arch = "x86_64") { return 4096; }
     static PAGE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *PAGE.get_or_init(|| {
-        const AT_PAGESZ: usize = 6;
-        let auxv = std::fs::read("/proc/self/auxv").expect("the auxiliary vector");
-        let word = |b: &[u8]| usize::from_ne_bytes(b.try_into().expect("a word"));
-        auxv.chunks_exact(2 * size_of::<usize>()).map(|pair| pair.split_at(size_of::<usize>()))
-            .find(|(key, _)| word(key) == AT_PAGESZ).map(|(_, value)| word(value))
-            .filter(|page| *page >= 4096 && page.is_power_of_two()).expect("the page size in the auxiliary vector")
+        // SAFETY: queries the system page size without accessing caller memory.
+        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        assert!(page >= 4096 && (page as usize).is_power_of_two(), "the OS page size");
+        page as usize
     })
 }
 
@@ -146,7 +160,7 @@ pub fn resident_pages(map: &memmap2::Mmap) -> io::Result<(usize, Vec<bool>)> {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "mapping not page-aligned"));
         }
         flags.resize(map.len().div_ceil(page), 0u8);
-        (page, libc::mincore(map.as_ptr().cast_mut().cast(), map.len(), flags.as_mut_ptr()))
+        (page, libc::mincore(map.as_ptr().cast_mut().cast(), map.len(), flags.as_mut_ptr().cast()))
     };
     if rc != 0 {
         return Err(io::Error::last_os_error());
@@ -288,8 +302,7 @@ impl<T: Copy, const CAP: usize> MapVec<T, CAP> {
 
     #[inline(always)]
     pub fn as_slice(&self) -> &[T] {
-        // SAFETY: `0..self.len.get()` has been initialized and is never moved.
-        unsafe { std::slice::from_raw_parts(self.ptr, self.len.get()) }
+        self.mapping.slice(0, self.len.get())
     }
 
     /// Keep a prefix initialized and immutable for the lifetime of the returned view.
@@ -550,6 +563,14 @@ impl StrTable {
         Self { bytes, ends }
     }
 
+    /// Load from the same read-only files whose contents the caller verified.
+    pub fn from_files(bytes: &File, ends: &File) -> Self {
+        let bytes = MapVec::from_file(bytes);
+        let ends = MapVec::from_file(ends);
+        validate_str_table(bytes.as_slice(), ends.as_slice());
+        Self { bytes, ends }
+    }
+
     /// Fallibly load and validate a string table, returning `None` on missing, misaligned, out-of-bounds, or non-UTF-8 data.
     pub fn try_of_files(bytes_path: &Path, ends_path: &Path) -> Option<Self> {
         let bytes = MapVec::try_of_file(bytes_path)?;
@@ -671,6 +692,37 @@ pub fn collapse_heap() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[should_panic(expected = "mapped elements must fit the OS page alignment")]
+    fn an_array_cannot_require_more_alignment_than_a_page() {
+        #[repr(align(131072))]
+        #[derive(Clone, Copy)]
+        struct OverAligned { _byte: u8 }
+        let _ = MapVec::<OverAligned, 1>::default();
+    }
+
+    #[test]
+    fn a_full_mapping_rejects_an_append_without_changing_its_prefix() {
+        let v = MapVec::<u32, 3>::default();
+        v.extend_from_slice_shared(&[1, 2, 3]);
+        let prefix = v.publish_prefix(3);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| v.push_shared(4)));
+        assert!(result.is_err());
+        assert_eq!(v.as_slice(), &[1, 2, 3]);
+        assert_eq!(prefix.as_slice(), v.as_slice());
+    }
+
+    #[test]
+    fn reclaiming_an_unaligned_slab_keeps_the_adjacent_persistent_segment() {
+        const N: usize = (2 << 20) + 1;
+        let mut slab = Slab::<u8, N>::new(1);
+        for _ in 0..N { slab.push(1); }
+        slab.persist(42);
+        slab.truncate(0);
+        slab.release_unused();
+        assert_eq!(slab.persisted(), &[42]);
+    }
 
     #[test]
     fn recycling_a_slab_never_reuses_a_live_view() {

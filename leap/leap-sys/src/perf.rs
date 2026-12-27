@@ -1,6 +1,7 @@
 //! Instruction and cycle counters (`perf_event_open`) and process CPU times (`getrusage`).
 use std::fs::File;
 use std::io::Read;
+#[cfg(target_os = "linux")]
 use std::os::fd::{FromRawFd, OwnedFd};
 
 /// Which threads or descendants a perf counter measures.
@@ -20,6 +21,7 @@ pub enum EventKind {
 
 /// Open a `perf_event_open` counter for `scope` and `event` with `PERF_FORMAT_TOTAL_TIME_ENABLED |
 /// PERF_FORMAT_TOTAL_TIME_RUNNING` and `PERF_FLAG_FD_CLOEXEC`.
+#[cfg(target_os = "linux")]
 pub fn open_event(scope: EventScope, event: EventKind) -> Option<OwnedFd> {
     let mut attr = [0u8; 128];
     attr[0..4].copy_from_slice(&0u32.to_ne_bytes()); // PERF_TYPE_HARDWARE
@@ -44,6 +46,7 @@ pub fn open_event(scope: EventScope, event: EventKind) -> Option<OwnedFd> {
 }
 
 /// Read `(count, multiplexed)` from a counter opened by [`open_event`]. Returns `None` on short read or error.
+#[cfg(target_os = "linux")]
 pub fn read_event_fd(fd: i32) -> Option<(u64, bool)> {
     if fd < 0 {
         return None;
@@ -92,6 +95,7 @@ pub struct Counter {
     own_start: u64,
 }
 
+#[cfg(target_os = "linux")]
 fn perf_open(inherit: bool) -> Option<File> {
     let mut attr = [0u8; 128];
     attr[4..8].copy_from_slice(&128u32.to_ne_bytes());
@@ -133,3 +137,10 @@ impl Counter {
         self.children()
     }
 }
+
+#[cfg(not(target_os = "linux"))]
+pub fn open_event(_: EventScope, _: EventKind) -> Option<std::os::fd::OwnedFd> { None }
+#[cfg(not(target_os = "linux"))]
+pub fn read_event_fd(_: i32) -> Option<(u64, bool)> { None }
+#[cfg(not(target_os = "linux"))]
+fn perf_open(_: bool) -> Option<File> { None }

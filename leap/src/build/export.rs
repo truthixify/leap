@@ -77,6 +77,55 @@ pub fn run_stock(dir: &std::path::Path, targets: Option<&[String]>, opts: Option
     export(Env::new(files.iter().map(|b| Source::Eager(Vec::new(), b)).collect(), &names)?, targets, opts, out)
 }
 
+/// `Expr.getUsedConstants`: constants in the order a left-to-right traversal first meets them.
+pub(crate) fn used_constants(st: &Store, e: Expr, budget: &mut usize, literals: bool) -> Option<Vec<Name>> {
+    let mut seen_nodes = FxHashSet::default();
+    let mut seen = FxHashSet::default();
+    let mut out = Vec::new();
+    let mut stack = vec![e];
+    while let Some(e) = stack.pop() {
+        if !seen_nodes.insert(e) { continue; }
+        *budget = budget.checked_sub(1)?;
+        #[cfg(feature = "embedded")]
+        if *budget <= 256 * 1024 && *budget % 256 == 0 && crate::embedded::stopped() { return None; }
+        match st.ex.get(e) {
+            E::Pi(_, _, d, b) | E::Lam(_, _, d, b) => { stack.push(b); stack.push(d); }
+            E::MData(_, b) => stack.push(b),
+            // `foldConsts` visits a projection's structure before its operand.
+            E::Proj(s, _, b) => {
+                stack.push(b);
+                if seen.insert(s) { out.push(s); }
+            }
+            E::Let(_, t, v, b, _) => { stack.push(b); stack.push(v); stack.push(t); }
+            E::App(f, a) => { stack.push(a); stack.push(f); }
+            // The kernel elaborates literals using these declarations. A
+            // self-contained closure needs them before the first literal.
+            E::Nat(_) | E::BigNat(_) if literals => {
+                let n = st.names.str_shared(Name::ANON, "Nat");
+                if seen.insert(n) { out.push(n); }
+            }
+            E::Str(_) if literals => {
+                for (ty, f) in [("Char", "ofNat"), ("String", "ofList")] {
+                    let parent = st.names.str_shared(Name::ANON, ty);
+                    let n = st.names.str_shared(parent, f);
+                    if seen.insert(n) { out.push(n); }
+                }
+            }
+            E::Const(n, _) if seen.insert(n) => out.push(n),
+            _ => {}
+        }
+    }
+    Some(out)
+}
+
+#[cfg(feature = "embedded")]
+pub(crate) fn export_checked(st: &Store, env: &crate::env::Env, consts: &[&Const], targets: &[String], out: &mut dyn Write) -> Result<(), String> {
+    let bytes = super::const_section::write(st, consts, env);
+    if bytes.len() > 8 << 20 || crate::embedded::stopped() { return Err("evidence limit".to_owned()); }
+    let src = Source::Lazy(ConstSection::parse(&bytes)?, DecodeMemo::default());
+    export(Env::new(vec![src], &["Source".to_owned()])?, Some(targets), Options::default(), out)
+}
+
 fn export(mut env: Env<'_>, targets: Option<&[String]>, opts: Options, out: &mut dyn Write) -> Result<(), String> {
     let targets: Vec<Name> = match targets {
         Some(ts) => {
@@ -392,6 +441,12 @@ impl<'a, 'w> Exporter<'a, 'w> {
 
     /// `e`'s class, metadata looked through.
     fn class(&mut self, e: Expr) -> u32 {
+        // The regular exporter shares alpha-equivalent types. A client inspecting
+        // the checked declaration also needs the declaration's own binder info.
+        #[cfg(feature = "embedded")]
+        if crate::embedded::isolated() {
+            return e.0;
+        }
         if let Some(&c) = self.class_of.get(&e) { return c; }
         let key = match self.env.st.ex.get(e) {
             E::MData(_, b) => { let c = self.class(b); self.class_of.insert(e, c); return c; }
@@ -518,29 +573,9 @@ impl<'a, 'w> Exporter<'a, 'w> {
         Ok(())
     }
 
-    /// `Expr.getUsedConstants`: constants in the order a left-to-right traversal first meets them.
     fn used_constants(&self, e: Expr) -> Vec<Name> {
-        let mut seen_nodes = FxHashSet::default();
-        let mut seen = FxHashSet::default();
-        let mut out = Vec::new();
-        let mut stack = vec![e];
-        while let Some(e) = stack.pop() {
-            if !seen_nodes.insert(e) { continue; }
-            match self.env.st.ex.get(e) {
-                E::Pi(_, _, d, b) | E::Lam(_, _, d, b) => { stack.push(b); stack.push(d); }
-                E::MData(_, b) => stack.push(b),
-                // `foldConsts` visits a projection's structure before its operand.
-                E::Proj(s, _, b) => {
-                    stack.push(b);
-                    if seen.insert(s) { out.push(s); }
-                }
-                E::Let(_, t, v, b, _) => { stack.push(b); stack.push(v); stack.push(t); }
-                E::App(f, a) => { stack.push(a); stack.push(f); }
-                E::Const(n, _) if seen.insert(n) => out.push(n),
-                _ => {}
-            }
-        }
-        out
+        let mut budget = usize::MAX;
+        used_constants(&self.env.st, e, &mut budget, false).expect("unbounded exporter walk")
     }
 
     fn deps(&mut self, e: Expr) -> Result<(), String> {

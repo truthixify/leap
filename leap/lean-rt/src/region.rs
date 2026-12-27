@@ -232,6 +232,12 @@ pub struct CachedHeader {
 
 /// Advise the kernel against sequential readahead on `[offset, offset + size)` of `file` before
 /// header probes (`read_at` / `read_exact_at`).
+#[cfg(not(target_os = "linux"))]
+pub fn try_advise_random(_: &File, _: usize, _: usize) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(target_os = "linux")]
 pub fn try_advise_random(file: &File, offset: usize, size: usize) -> std::io::Result<()> {
     // SAFETY: `file.as_raw_fd()` is an open descriptor; `posix_fadvise` is advisory.
     let rc = unsafe { libc::posix_fadvise(file.as_raw_fd(), offset as libc::off_t, size as libc::off_t, libc::POSIX_FADV_RANDOM) };
@@ -326,7 +332,10 @@ fn map_file_range(f: &File, offset: usize, size: usize, base: usize, readonly_sh
         let mut map_begin = if fixed == 0 {
             libc::MAP_FAILED
         } else {
-            libc::mmap(fixed as *mut libc::c_void, map_len, prot, flags | libc::MAP_FIXED_NOREPLACE, fd, map_off as libc::off_t)
+            // Without NOREPLACE the address is only a hint. Never overwrite an existing mapping.
+            #[cfg(target_os = "linux")]
+            let flags = flags | libc::MAP_FIXED_NOREPLACE;
+            libc::mmap(fixed as *mut libc::c_void, map_len, prot, flags, fd, map_off as libc::off_t)
         };
         if map_begin == libc::MAP_FAILED || map_begin as usize != fixed {
             if map_begin != libc::MAP_FAILED {

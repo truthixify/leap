@@ -16,6 +16,18 @@ thread_local! {
 
 impl TokenStr {
     pub fn new(s: &str) -> TokenStr {
+        #[cfg(feature = "embedded")]
+        if crate::embedded::isolated() {
+            // Isolated workers share the trusted grammar. Intern a token once
+            // across sessions, even when its worker has already gone away.
+            static GRAMMAR: std::sync::LazyLock<std::sync::Mutex<rustc_hash::FxHashSet<&'static str>>> =
+                std::sync::LazyLock::new(Default::default);
+            let mut grammar = GRAMMAR.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(&value) = grammar.get(s) { return TokenStr(value); }
+            let value: &'static str = Box::leak(s.into());
+            grammar.insert(value);
+            return TokenStr(value);
+        }
         TOKENS.with_borrow_mut(|set| match set.get(s) {
             Some(&t) => TokenStr(t),
             None => {

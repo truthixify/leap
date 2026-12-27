@@ -741,7 +741,7 @@ impl MappedLazyImported {
 /// Snapshot declarations retain their wire representation (or lazy artifact handle) until a caller needs their kernel data.
 #[derive(Default)]
 struct ImportedConstants {
-    bytes: &'static [u8],
+    bytes: std::borrow::Cow<'static, [u8]>,
     starts: Vec<usize>,
     lazy: Option<MappedLazyImported>,
     decoded: Box<[std::sync::OnceLock<Box<[std::sync::OnceLock<Box<Const>>]>>]>,
@@ -754,8 +754,12 @@ impl ImportedConstants {
     }
 
     fn read(bytes: &'static [u8]) -> Self {
+        Self::from_bytes(std::borrow::Cow::Borrowed(bytes))
+    }
+
+    fn from_bytes(bytes: std::borrow::Cow<'static, [u8]>) -> Self {
         let mut starts = Vec::new();
-        let mut r = R(bytes, 0);
+        let mut r = R(&bytes, 0);
         while !r.done() {
             starts.push(r.1);
             read_const::<false>(&mut r);
@@ -766,7 +770,7 @@ impl ImportedConstants {
 
     fn from_lazy_mmap(map: memmap2::Mmap, offset: usize, len: usize) -> Self {
         let decoded = Self::alloc_decoded(len);
-        Self { bytes: &[], starts: Vec::new(), lazy: Some(MappedLazyImported { map, offset, len }), decoded }
+        Self { bytes: Default::default(), starts: Vec::new(), lazy: Some(MappedLazyImported { map, offset, len }), decoded }
     }
 
     #[inline]
@@ -801,14 +805,14 @@ impl ImportedConstants {
     fn name_at(&self, i: usize) -> Name {
         match &self.lazy {
             Some(l) => l.name_at(i),
-            None => Name(R(self.bytes, self.starts[i]).u32()),
+            None => Name(R(&self.bytes, self.starts[i]).u32()),
         }
     }
 
     fn get(&self, i: usize) -> &Const {
         self.decoded_slot(i).get_or_init(|| {
             assert!(self.lazy.is_none(), "eager access to undecoded lazy dependency constant {i}");
-            Box::new(read_const::<true>(&mut R(self.bytes, self.starts[i])))
+            Box::new(read_const::<true>(&mut R(&self.bytes, self.starts[i])))
         })
     }
 
@@ -828,7 +832,7 @@ impl ImportedConstants {
                 let meta = l.get(i);
                 mapped[meta.mod_idx as usize].decode_const(meta.mod_idx, meta.const_idx, st, lane_memos)
             }
-            None => read_const::<true>(&mut R(self.bytes, self.starts[i])),
+            None => read_const::<true>(&mut R(&self.bytes, self.starts[i])),
         }
     }
 
@@ -836,7 +840,7 @@ impl ImportedConstants {
     fn lparam_count(&self, i: usize) -> usize {
         match &self.lazy {
             Some(l) => l.lparam_count(i),
-            None => R(self.bytes, self.starts[i] + 4).u32() as usize,
+            None => R(&self.bytes, self.starts[i] + 4).u32() as usize,
         }
     }
 }
@@ -1443,7 +1447,7 @@ struct ConstantRevision {
 }
 
 enum IndexBase {
-    File(std::fs::File),
+    File(Arc<std::fs::File>),
     Constants(usize),
 }
 
@@ -2688,7 +2692,7 @@ fn write_structural(dir: &Path, infos: &rustc_hash::FxHashMap<Name, StructuralEq
 }
 
 pub fn read_structural(dir: &Path) -> Option<rustc_hash::FxHashMap<Name, StructuralEqnInfo>> {
-    let data = std::fs::read(dir.join("structural.bin")).ok()?;
+    let data = crate::snapshot_read(&dir.join("structural.bin")).ok()?;
     let mut r = R(&data, 0);
     let mut infos = rustc_hash::FxHashMap::default();
     for _ in 0..r.u32() {
@@ -2743,7 +2747,7 @@ fn write_wf(dir: &Path, wf: &rustc_hash::FxHashMap<Name, WfEqnInfo>) -> std::io:
 
 /// The snapshot's [`WfEqnInfo`]s (`wf.bin`), none if it has no such file.
 pub fn read_wf(dir: &Path) -> Option<rustc_hash::FxHashMap<Name, WfEqnInfo>> {
-    let data = std::fs::read(dir.join("wf.bin")).ok()?;
+    let data = crate::snapshot_read(&dir.join("wf.bin")).ok()?;
     let mut r = R(&data, 0);
     let mut out = rustc_hash::FxHashMap::default();
     for _ in 0..r.u32() {
@@ -2774,7 +2778,7 @@ pub struct ModuleRec {
 /// The constants of the snapshot in `dir` that several modules have (`dups.bin`), as (module, constant) for each
 /// module after the first.
 pub fn read_dups(dir: &Path) -> Vec<[u32; 2]> {
-    match std::fs::read(dir.join("dups.bin")) {
+    match crate::snapshot_read(&dir.join("dups.bin")) {
         Ok(b) => b.chunks_exact(8).map(bytemuck::pod_read_unaligned).collect(),
         Err(_) => Vec::new(),
     }
@@ -2782,7 +2786,7 @@ pub fn read_dups(dir: &Path) -> Vec<[u32; 2]> {
 
 /// The modules the snapshot in `dir` was built from (`modules.bin`), none if it records none.
 pub fn read_modules(dir: &Path) -> Vec<ModuleRec> {
-    match std::fs::read(dir.join("modules.bin")) {
+    match crate::snapshot_read(&dir.join("modules.bin")) {
         Ok(b) => b.chunks_exact(size_of::<ModuleRec>()).map(bytemuck::pod_read_unaligned).collect(),
         Err(_) => Vec::new(),
     }
@@ -2842,7 +2846,7 @@ pub fn prefix_table(dir: &Path, nodes: usize) -> Vec<u32> {
 
 /// Sparse exports assembled from individual modules may have no common writer identity.
 pub(crate) fn export_format(dir: &Path) -> std::io::Result<Option<Vec<u8>>> {
-    match std::fs::read(dir.join("export-format")) {
+    match crate::snapshot_read(&dir.join("export-format")) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
@@ -2930,7 +2934,7 @@ pub fn save(dir: &Path, st: &Store, env: &Env, env_names: u32, export: &Path, mo
     for c in env.since(st, env.tables.imported.len()) {
         write_const(&mut w, env, st, c);
     }
-    replace_parts(&dir.join("consts.bin"), &[&crate::info::CONSTS_FORMAT.to_le_bytes(), env.tables.imported.bytes, &w.0])?;
+    replace_parts(&dir.join("consts.bin"), &[&crate::info::CONSTS_FORMAT.to_le_bytes(), &env.tables.imported.bytes, &w.0])?;
     replace(&dir.join("const_index.bin"), bytemuck::cast_slice(env.index.as_slice()))?;
 
     // Expression nodes, infos and their index.
@@ -2998,7 +3002,7 @@ struct AlignedEmpty([u8; 64]);
 static ALIGNED_EMPTY: AlignedEmpty = AlignedEmpty([0; 64]);
 
 fn snapshot_mapping(path: &Path) -> Option<memmap2::Mmap> {
-    let f = std::fs::File::open(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let f = crate::snapshot_file(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     if f.metadata().unwrap_or_else(|e| panic!("{}: {e}", path.display())).len() == 0 {
         return None;
     }
@@ -3014,6 +3018,12 @@ pub(crate) fn map(path: &Path) -> &'static [u8] {
 
 fn load_exprs(dir: &Path, prefix: Option<usize>, bignats: Vec<BigUint>, strs: Vec<Box<str>>, kvs: Vec<Box<[(Name, KVal)]>>) -> Exprs {
     let nodes = expr::BaseNodes::from_snapshot(snapshot_mapping(&dir.join("nodes.bin")), prefix);
+    #[cfg(feature = "embedded")]
+    if crate::embedded::isolated() {
+        let info = snapshot_mapping(&dir.join("info.bin")).expect("term metadata");
+        let table = snapshot_mapping(&dir.join("table.bin")).expect("term index");
+        return Exprs::from_snapshot(nodes, info, table, bignats, strs, kvs);
+    }
     let (info, table, properties) = index::load(dir, nodes.len());
     Exprs::new(Base { nodes, info, table, properties }, bignats, strs, kvs)
 }
@@ -3437,7 +3447,7 @@ pub fn load(dir: &Path) -> (Store, Env, u64) {
 
 /// Like [`load`], resolving lazy `.oleap` dependency artifacts against `artifacts_dir` when present.
 pub fn load_in(dir: &Path, artifacts_dir: Option<&Path>) -> (Store, Env, u64) {
-    let data = std::fs::read(dir.join("env.bin")).expect("env.bin");
+    let data = crate::snapshot_read(&dir.join("env.bin")).expect("env.bin");
     let mut r = R(&data, 0);
     let env_names = r.u32();
     let names = Names::map_base(dir);
@@ -3468,17 +3478,27 @@ pub fn load_in(dir: &Path, artifacts_dir: Option<&Path>) -> (Store, Env, u64) {
     // What the environment's terms can mention, so that interning probes the environment's table only for nodes
     // that may be there.
     ex.base_limits = [env_names, lv.len() as u32, lv.list_len() as u32, ex.bignats.len() as u32, ex.strs.len() as u32];
-    let stamp = u64::from_le_bytes(std::fs::read(dir.join("stamp.bin")).expect("stamp.bin").try_into().expect("stamp"));
+    let stamp = u64::from_le_bytes(crate::snapshot_read(&dir.join("stamp.bin")).expect("stamp.bin").try_into().expect("stamp"));
     let index_path = dir.join("const_index.bin");
-    let index_file = std::fs::File::open(&index_path).unwrap_or_else(|e| panic!("{}: {e}", index_path.display()));
+    let index_file = crate::snapshot_file(&index_path).unwrap_or_else(|e| panic!("{}: {e}", index_path.display()));
     let index = MapVec::from_file(&index_file);
     let mut repeated = Default::default();
     let lazy_path = dir.join(LAZY_DEPS_FILE);
-    let (imported, mapped, wf_lazy, wf_lazy_multi, structural_lazy, structural_lazy_multi) = if lazy_path.is_file() {
+    let (imported, mapped, wf_lazy, wf_lazy_multi, structural_lazy, structural_lazy_multi) = if !crate::embedded_session() && lazy_path.is_file() {
         let (imp, mods, wf, wfm, st_lazy, st_lazym) = read_lazy_deps(&lazy_path, artifacts_dir, &mut repeated);
         (Arc::new(imp), mods, wf.into(), wfm.into(), st_lazy.into(), st_lazym.into())
     } else {
-        (Arc::new(ImportedConstants::read(const_records(dir))), Vec::new(), Default::default(), Default::default(), Default::default(), Default::default())
+        let records = || ImportedConstants::read(const_records(dir));
+        #[cfg(feature = "embedded")]
+        let records = || {
+            if crate::embedded::isolated() {
+                let bytes = crate::snapshot_read(&dir.join("consts.bin")).expect("constant records");
+                ImportedConstants::from_bytes(std::borrow::Cow::Owned(bytes[4..].to_vec()))
+            } else {
+                records()
+            }
+        };
+        (Arc::new(records()), Vec::new(), Default::default(), Default::default(), Default::default(), Default::default())
     };
     let tables = ConstantTables {
         imported, mapped: mapped.into(), wf: read_wf(dir).expect("wf.bin").into(),

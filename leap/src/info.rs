@@ -1697,7 +1697,7 @@ impl SimpSets {
     }
     /// The sets `save` wrote to `path`, for the snapshot with `stamp`, mapped.
     fn try_map(path: &std::path::Path, stamp: u64, validate_contents: bool) -> Result<SimpSets, String> {
-        let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let file = crate::snapshot_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let mmap = crate::artifact::map_immutable(&file).map_err(|e| format!("{}: {e}", path.display()))?;
         mmap.advise(memmap2::Advice::Random).map_err(|e| format!("{}: {e}", path.display()))?;
         let mmap = std::sync::Arc::new(mmap);
@@ -2181,6 +2181,10 @@ impl Info {
     /// The data `save` wrote to `dir`, for the snapshot with `stamp`.
     pub fn read(dir: &std::path::Path, stamp: u64) -> Info {
         flat::read_elab(dir, stamp, SCHEMA)
+    }
+    #[cfg(feature = "embedded")]
+    pub(crate) fn read_pinned(dir: &std::path::Path, stamp: u64) -> Result<Info, String> {
+        flat::try_read_elab(dir, stamp, SCHEMA, false)
     }
     /// Fallibly load and deeply validate `elab.bin`, `simp.bin`, and `inst.bin` in `dir` against `(stamp, SCHEMA)`.
     pub fn try_read(dir: &std::path::Path, stamp: u64) -> Option<Info> {

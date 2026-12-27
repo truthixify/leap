@@ -1,35 +1,9 @@
 use leap_elab::artifact;
-mod build;
-mod cli;
-mod launch;
-mod lsp;
-mod shared;
-mod elab;
-mod env;
-mod expr;
-mod branch_terms;
-mod instr;
-mod info;
-mod ingest;
-mod json;
-mod kernel;
-mod known;
-mod lean_map;
-mod level;
 mod meta;
-mod modules;
-mod name;
-mod parse;
-mod core;
-mod pp;
-mod pretty;
-mod tactic_dump;
-mod record;
-mod record_bin;
-mod stack;
-mod syntax;
-mod term;
-mod units;
+include!("engine.rs");
+
+#[cfg(feature = "embedded")]
+mod embedded;
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -309,25 +283,4 @@ fn command() {
             std::process::exit(2);
         }
     }
-}
-
-/// Load the environment snapshot and its elaboration data.
-pub fn load(env_dir: &str) -> meta::Meta {
-    load_from(std::path::Path::new(env_dir), None)
-}
-
-/// Like [`load`], resolving lazy `.oleap` dependency artifacts against `artifacts_dir`.
-pub fn load_with_artifacts(env_dir: &str, artifacts_dir: &std::path::Path) -> meta::Meta {
-    load_from(std::path::Path::new(env_dir), Some(artifacts_dir))
-}
-
-fn load_from(dir: &std::path::Path, artifacts_dir: Option<&std::path::Path>) -> meta::Meta {
-    let (st, env, stamp) = env::load_in(dir, artifacts_dir);
-    let info = info::Info::read(dir, stamp);
-    let data_names = st.names.len() as u32;
-    let mut m = meta::Meta::new(st, env, info);
-    m.data_names = data_names;
-    m.initialize_instance_view();
-    m.st.set_checkpoint();
-    m
 }

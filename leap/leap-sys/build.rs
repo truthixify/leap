@@ -1,3 +1,7 @@
+#[cfg(not(feature = "host"))]
+fn main() {}
+
+#[cfg(feature = "host")]
 fn main() {
     println!("cargo:rerun-if-changed=src/allocator.c");
     println!("cargo:rerun-if-changed=src/profile.c");

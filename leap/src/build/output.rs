@@ -4,8 +4,7 @@
 //! CLI. Only the supervisor decides which warning to keep. A fatal build error takes precedence.
 
 use std::io::{self, Write};
-use std::os::linux::net::SocketAddrExt;
-use std::os::unix::net::{SocketAddr, UnixDatagram};
+use std::os::unix::net::UnixDatagram;
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -22,7 +21,7 @@ pub(crate) struct Errors {
 impl Errors {
     fn open() -> io::Result<Self> {
         let name = std::fs::read_to_string("/proc/sys/kernel/random/uuid")?.trim().to_owned();
-        let socket = UnixDatagram::bind_addr(&SocketAddr::from_abstract_name(&name)?)?;
+        let socket = UnixDatagram::bind_addr(&leap_sys::process::abstract_socket(&name)?)?;
         leap_sys::process::enable_dgram_passcred(&socket)?;
         socket.set_nonblocking(true)?;
         Ok(Self { socket, name })
@@ -123,7 +122,7 @@ fn send(name: &str, message: &str) -> io::Result<()> {
     let socket = UnixDatagram::unbound()?;
     socket.set_nonblocking(true)?;
     let message = &message[..message.floor_char_boundary(MAX_MESSAGE)];
-    socket.send_to_addr(message.as_bytes(), &SocketAddr::from_abstract_name(name)?)?;
+    socket.send_to_addr(message.as_bytes(), &leap_sys::process::abstract_socket(name)?)?;
     Ok(())
 }
 
@@ -166,6 +165,7 @@ pub(crate) fn create_writable_cache_dir(dir: &Path) {
 
 /// Make the folders a native compilation into `lib` writes in, with the native cache `native`, and check that they can
 /// be written, before it starts ([`cache_folder_error`]).
+#[cfg(feature = "host")]
 pub(crate) fn prepare_native_folders(native: &Path, lib: &Path) {
     let [objects, work] = lean_native::folders(native);
     for dir in [lib.parent().expect("a library's folder"), &objects, &work] {

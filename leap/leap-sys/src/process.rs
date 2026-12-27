@@ -3,7 +3,9 @@
 use crate::stdio::errno;
 use std::ffi::{CStr, CString, OsStr};
 use std::io;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, OwnedFd};
+#[cfg(target_os = "linux")]
+use std::os::fd::FromRawFd;
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::ExitStatus;
@@ -31,6 +33,7 @@ pub struct Spawned {
 /// Start program `argv[0]` with arguments `argv` and environment `env`, executing the first of `candidates` (its
 /// resolutions on the search path) that runs, in directory `cwd`, leading a session of its own with `setsid`, with its
 /// standard streams set up as `stdio` says: the child, or `errno`.
+#[cfg(feature = "host")]
 pub fn spawn(argv: &[CString], env: &[CString], candidates: &[CString], cwd: Option<&CStr>, setsid: bool, stdio: [Stdio; 3]) -> Result<Spawned, i32> {
     use std::os::fd::IntoRawFd;
     let mut argv_p: Vec<*const libc::c_char> = argv.iter().map(|a| a.as_ptr()).collect();
@@ -327,6 +330,7 @@ fn assert_no_extra_threads(what: &str) {
 /// keeps the stream registry lock held across `fork()` so the child inherits empty buffers and
 /// cannot deadlock on a registry lock held by another thread. Callers ensure no background threads
 /// hold other locks across the fork.
+#[cfg(feature = "host")]
 pub fn fork_process() -> io::Result<Option<libc::pid_t>> {
     let _streams_guard = crate::stdio::flush_all_locked();
     // SAFETY: callers close worker pools / verify single-threaded state before calling `fork_process`.
@@ -344,6 +348,7 @@ pub fn fork_process() -> io::Result<Option<libc::pid_t>> {
 
 /// Fork a build worker child after verifying no extra threads exist; in the child sets `PR_SET_PDEATHSIG(SIGKILL)`
 /// (exiting if the parent already died) and returns `Ok(None)`; in the parent returns `Ok(Some((pid, pidfd)))`.
+#[cfg(target_os = "linux")]
 pub fn fork_child_pidfd(what: &str) -> io::Result<Option<(libc::pid_t, OwnedFd)>> {
     assert_no_extra_threads(&format!("forking {what}"));
     let main = std::process::id() as libc::pid_t;
@@ -359,6 +364,7 @@ pub fn fork_child_pidfd(what: &str) -> io::Result<Option<(libc::pid_t, OwnedFd)>
 }
 
 /// A pidfd of process `pid`, which polls readable once it has exited: of a child, also before it is reaped.
+#[cfg(target_os = "linux")]
 pub fn pidfd_open(pid: libc::pid_t) -> io::Result<OwnedFd> {
     // SAFETY: `pidfd_open` returns a fresh owned pidfd when >= 0.
     unsafe {
@@ -371,6 +377,7 @@ pub fn pidfd_open(pid: libc::pid_t) -> io::Result<OwnedFd> {
 }
 
 /// Non-blocking check whether the child referenced by `pidfd` has exited (reaping it if so).
+#[cfg(target_os = "linux")]
 pub fn pidfd_exited(pidfd: &OwnedFd) -> bool {
     let fd = pidfd.as_raw_fd();
     // SAFETY: a zeroed `siginfo_t` is valid and `waitid` writes it; if no child ended it leaves `si_pid` 0.
@@ -381,6 +388,7 @@ pub fn pidfd_exited(pidfd: &OwnedFd) -> bool {
 }
 
 /// Whether process `pid` shares its virtual memory space (`KCMP_VM`) with `parent`.
+#[cfg(target_os = "linux")]
 pub fn shares_vm(pid: u32, parent: u32) -> io::Result<bool> {
     const KCMP_VM: libc::c_int = 1;
     // SAFETY: `kcmp(pid, parent, KCMP_VM, 0, 0)` compares two process address spaces without touching user memory.
@@ -483,6 +491,7 @@ pub fn remove_dir_at_exit(dir: PathBuf) {
 }
 
 /// Serialize `pipe` + `clone` + closing child-side ends so concurrent clone helpers never inherit each other's pipe ends.
+#[cfg(target_os = "linux")]
 static CLONE_PIPE_LOCK: Mutex<()> = Mutex::new(());
 
 #[repr(C)]
@@ -555,6 +564,7 @@ impl Drop for ClonedChild {
     }
 }
 
+#[cfg(target_os = "linux")]
 extern "C" fn wait_for_parent_fd(arg: *mut libc::c_void) -> libc::c_int {
     // SAFETY: `arg` points to a heap-allocated `WaitChildArgs` kept alive by `ClonedChild` until reaped;
     // the child has its own fd table (`!CLONE_FILES`) and calls only async-signal-safe syscalls.
@@ -581,6 +591,7 @@ extern "C" fn wait_for_parent_fd(arg: *mut libc::c_void) -> libc::c_int {
 
 /// Spawn a `clone()` child (optionally sharing `CLONE_VM`) that blocks until the parent writes to or closes the
 /// returned pipe writer, then exits. The parent's read end is closed before returning.
+#[cfg(target_os = "linux")]
 pub fn clone_wait_child(shared_vm: bool) -> io::Result<(ClonedChild, io::PipeWriter)> {
     let flags = if shared_vm { libc::CLONE_VM | libc::SIGCHLD } else { libc::SIGCHLD };
     let mut stack = vec![0u128; 4096];
@@ -605,6 +616,7 @@ pub fn clone_wait_child(shared_vm: bool) -> io::Result<(ClonedChild, io::PipeWri
     }
 }
 
+#[cfg(target_os = "linux")]
 extern "C" fn dirty_writer_child(arg: *mut libc::c_void) -> libc::c_int {
     // SAFETY: `arg` points to a heap-allocated `DirtyWriterArgs` copied CoW into the child (`!CLONE_VM`)
     // and kept alive by `ClonedChild` until reaped; only async-signal-safe syscalls are used.
@@ -666,6 +678,7 @@ extern "C" fn dirty_writer_child(arg: *mut libc::c_void) -> libc::c_int {
 /// Spawn a private-VM `clone()` child that waits for a byte on the returned request pipe, maps and touches `bytes`
 /// of fresh anonymous memory, writes a byte to the returned ack pipe, and waits for a second byte (or EOF) before
 /// exiting. The child-side pipe ends are closed in the parent before returning.
+#[cfg(target_os = "linux")]
 pub fn clone_dirty_writer_child(bytes: usize) -> io::Result<(ClonedChild, io::PipeWriter, io::PipeReader)> {
     let mut stack = vec![0u128; 4096];
     let top = stack.as_mut_ptr_range().end;
@@ -763,6 +776,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(feature = "host")]
     #[test]
     fn exit_flushing_stdio_flushes_unclosed_c_streams() {
         let base = std::env::temp_dir().join(format!("leap-sys-flush-{}", std::process::id()));
@@ -810,6 +824,7 @@ mod tests {
         let _ = std::fs::remove_file(&raw);
     }
 
+    #[cfg(feature = "host")]
     #[test]
     fn exit_flushing_stdio_does_not_block_on_locked_reader_stream() {
         use std::io::Write;
@@ -880,6 +895,7 @@ mod tests {
         let _ = std::fs::remove_file(&out_path);
     }
 
+    #[cfg(feature = "host")]
     #[test]
     fn fork_flushes_parent_c_streams_so_child_does_not_duplicate() {
         let path = std::env::temp_dir().join(format!("leap-sys-fork-dedup-{}", std::process::id()));
@@ -943,6 +959,13 @@ mod tests {
 mod fork_thread_tests {
     use super::*;
 
+    #[cfg(not(feature = "host"))]
+    #[test]
+    fn embedded_builds_refuse_process_creation() {
+        assert_eq!(fork_process().unwrap_err().kind(), io::ErrorKind::Unsupported);
+        assert!(matches!(spawn(&[], &[], &[], None, false, [Stdio::Null; 3]), Err(libc::ENOTSUP)));
+    }
+
     #[test]
     fn joined_scoped_threads_finish_before_fork_check() {
         for _ in 0..20 {
@@ -959,7 +982,50 @@ mod fork_thread_tests {
                     h.join().unwrap();
                 }
             });
+            #[cfg(target_os = "linux")]
             assert_no_extra_threads("test-fork");
+            #[cfg(not(target_os = "linux"))]
+            assert_eq!(fork_child_pidfd("test-fork").unwrap_err().kind(), io::ErrorKind::Unsupported);
         }
     }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn fork_child_pidfd(_: &str) -> io::Result<Option<(libc::pid_t, OwnedFd)>> { Err(io::ErrorKind::Unsupported.into()) }
+#[cfg(not(target_os = "linux"))]
+pub fn pidfd_open(_: libc::pid_t) -> io::Result<OwnedFd> { Err(io::ErrorKind::Unsupported.into()) }
+#[cfg(not(target_os = "linux"))]
+pub fn pidfd_exited(_: &OwnedFd) -> bool { false }
+#[cfg(not(target_os = "linux"))]
+pub fn shares_vm(_: u32, _: u32) -> io::Result<bool> { Err(io::ErrorKind::Unsupported.into()) }
+#[cfg(not(target_os = "linux"))]
+pub fn peer_is_self_uid(_: &std::os::unix::net::UnixStream) -> io::Result<bool> { Err(io::ErrorKind::Unsupported.into()) }
+#[cfg(not(target_os = "linux"))]
+pub fn enable_dgram_passcred(_: &std::os::unix::net::UnixDatagram) -> io::Result<()> { Err(io::ErrorKind::Unsupported.into()) }
+#[cfg(not(target_os = "linux"))]
+pub fn recv_same_uid_dgram(_: &std::os::unix::net::UnixDatagram, _: &mut [u8]) -> io::Result<Option<usize>> { Err(io::ErrorKind::Unsupported.into()) }
+
+
+/// Linux worker endpoints have no corresponding filesystem name.
+pub fn abstract_socket(name: impl AsRef<[u8]>) -> io::Result<std::os::unix::net::SocketAddr> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::linux::net::SocketAddrExt;
+        std::os::unix::net::SocketAddr::from_abstract_name(name)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = name;
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
+#[cfg(not(feature = "host"))]
+pub fn spawn(_: &[CString], _: &[CString], _: &[CString], _: Option<&CStr>, _: bool, _: [Stdio; 3]) -> Result<Spawned, i32> {
+    Err(libc::ENOTSUP)
+}
+
+#[cfg(not(feature = "host"))]
+pub fn fork_process() -> io::Result<Option<libc::pid_t>> {
+    Err(io::ErrorKind::Unsupported.into())
 }

@@ -604,10 +604,16 @@ pub enum IpAddr {
 
 impl SockAddr {
     pub fn v4(addr: in_addr, port: u16) -> Self {
-        SockAddr::V4(sockaddr_in { sin_family: AF_INET as libc::sa_family_t, sin_port: port.to_be(), sin_addr: addr, sin_zero: [0; 8] })
+        SockAddr::V4(sockaddr_in {
+            #[cfg(target_vendor = "apple")]
+            sin_len: std::mem::size_of::<sockaddr_in>() as u8,
+            sin_family: AF_INET as libc::sa_family_t, sin_port: port.to_be(), sin_addr: addr, sin_zero: [0; 8] })
     }
     pub fn v6(addr: in6_addr, port: u16) -> Self {
-        SockAddr::V6(sockaddr_in6 { sin6_family: AF_INET6 as libc::sa_family_t, sin6_port: port.to_be(), sin6_flowinfo: 0, sin6_addr: addr, sin6_scope_id: 0 })
+        SockAddr::V6(sockaddr_in6 {
+            #[cfg(target_vendor = "apple")]
+            sin6_len: std::mem::size_of::<sockaddr_in6>() as u8,
+            sin6_family: AF_INET6 as libc::sa_family_t, sin6_port: port.to_be(), sin6_flowinfo: 0, sin6_addr: addr, sin6_scope_id: 0 })
     }
     /// The address and its port.
     pub fn parts(&self) -> (IpAddr, u16) {
@@ -779,13 +785,26 @@ pub fn free_memory() -> u64 { uv_get_free_memory() }
 pub fn total_memory() -> u64 { uv_get_total_memory() }
 pub fn constrained_memory() -> u64 { uv_get_constrained_memory() }
 pub fn available_memory() -> u64 { uv_get_available_memory() }
+#[cfg(feature = "host")]
 pub fn getpriority(pid: i32) -> Result<i32, i32> {
     let mut p = 0;
     // SAFETY: an `int` libuv writes.
     let r = unsafe { uv_os_getpriority(pid, &mut p) };
     if r < 0 { Err(r) } else { Ok(p) }
 }
+#[cfg(feature = "host")]
 pub fn setpriority(pid: i32, priority: i32) -> i32 { uv_os_setpriority(pid, priority) }
+#[cfg(not(feature = "host"))]
+pub fn getpriority(_: i32) -> Result<i32, i32> { Err(-libc::ENOSYS) }
+#[cfg(not(feature = "host"))]
+pub fn setpriority(_: i32, _: i32) -> i32 { -libc::ENOSYS }
+
+#[cfg(all(test, not(feature = "host")))]
+#[test]
+fn priority_controls_are_unavailable_without_the_host_runtime() {
+    assert_eq!(getpriority(0), Err(-libc::ENOSYS));
+    assert_eq!(setpriority(0, 19), -libc::ENOSYS);
+}
 
 /// A CPU's model, speed and times (user, nice, sys, idle, irq).
 pub struct CpuInfo {

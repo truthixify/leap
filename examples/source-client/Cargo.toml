@@ -1,0 +1,18 @@
+[workspace]
+
+[package]
+name = "leap-source-client"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+
+[dependencies]
+leap-elab = { path = "../../leap", default-features = false, features = ["embedded"] }
+
+[profile.dev]
+debug = 0
+incremental = false
+
+[profile.release]
+codegen-units = 64

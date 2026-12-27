@@ -6,6 +6,21 @@ rust-version = "1.88"
 license = "Apache-2.0"
 description = "Lean 4 term elaborator in Rust, part of leap, a faster Lean stack"
 
+[features]
+default = ["host"]
+host = ["dep:lean-native", "lean-rt/host", "leap-sys/host", "dep:mimalloc"]
+embedded = []
+
+[[bin]]
+name = "leap-elab"
+path = "src/main.rs"
+required-features = ["host"]
+
+[[bin]]
+name = "leap-launch"
+path = "src/bin/leap-launch.rs"
+required-features = ["host"]
+
 [dependencies]
 serde = { version = "1", features = ["derive", "rc"] }
 bincode = "1.3"
@@ -20,14 +35,14 @@ im = { version = "15", features = ["serde"] }
 memmap2 = "0.9"
 bytemuck = { version = "1", features = ["derive", "extern_crate_alloc"] }
 smallvec = "1"
-mimalloc = { version = "0.1", default-features = false }
+mimalloc = { version = "0.1", default-features = false, optional = true }
 libc = "0.2"
 sha2 = "0.10"
 tar = "0.4"
 zstd = { version = "0.13", features = ["zstdmt"] }
-lean-rt = { path = "lean-rt" }
-lean-native = { path = "lean-native" }
-leap-sys = { path = "leap-sys" }
+lean-rt = { path = "lean-rt", default-features = false }
+lean-native = { path = "lean-native", optional = true }
+leap-sys = { path = "leap-sys", default-features = false }
 leap-kernel = { path = "../kernel" }
 
 [build-dependencies]

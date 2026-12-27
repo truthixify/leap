@@ -835,7 +835,10 @@ fn kind(code: i32) -> Kind {
 
 /// libuv's message for error `code`.
 pub fn uv_strerror(code: i32) -> String {
-    leap_sys::uv::strerror(code)
+    #[cfg(feature = "host")]
+    { leap_sys::uv::strerror(code) }
+    #[cfg(not(feature = "host"))]
+    { std::io::Error::from_raw_os_error(code.saturating_abs()).to_string() }
 }
 
 /// `lean_crt_to_uv_err`: the libuv error for `errno` value `e`, approximated where libuv has none.

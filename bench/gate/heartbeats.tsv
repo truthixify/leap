@@ -20,6 +20,7 @@
 # reason: the borrowed find?, hasMissing and global attribute searches share one SyntaxVisit per syntax node examined, including the match (lab/ideas/heartbeats.md, rules 2–4).
 # reason: A fiber switch transfers the whole counter and preserves the task's fractional native work in its registers. Only a public set clears the fraction (lab/ideas/heartbeats.md, rules 1, 5 and 6).
 # reason: Measure checker instructions once per endpoint reply in read_done, including across restage and replace_lost, without changing any heartbeat costs in lab/ideas/heartbeats.md
+# reason: The embedded producer reads measured work at the command boundary to enforce the caller's exact limit without changing the charges in lab/ideas/heartbeats.md.
 leap/lean-native/src/emit.rs	alloc_ctor	native	58c1844ae1764170	1
 leap/lean-rt/src/externs.rs	table	read		1
 leap/lean-rt/src/externs.rs	table	set		1
@@ -68,6 +69,7 @@ leap/src/elab/simp.rs	simp_impl	unit	crate::units::Path::Traverse	1
 leap/src/elab/simp.rs	simp_loop_core	unit	crate::units::Path::Traverse	1
 leap/src/elab/simp.rs	zeta_delta_fvar	unit	crate::units::Path::Traverse	1
 leap/src/elab/tactic.rs	eval_tactic_step	unit	crate::units::Path::Traverse	1
+leap/src/embedded.rs	run	read		1
 leap/src/env.rs	get	unit	crate::units::Path::Traverse	1
 leap/src/expr.rs	inst1_get	unit	crate::units::Path::Traverse	1
 leap/src/expr.rs	intern	unit	crate::units::Path::Store	1

@@ -1,14 +1,18 @@
 //! Temporary files and directories as libuv makes them (`mkostemp`, `mkdtemp`), and inotify directory watches.
+#[cfg(target_os = "linux")]
 use crate::stdio::errno;
 use std::ffi::CString;
 use std::fs::File;
 use std::io;
+#[cfg(target_os = "linux")]
 use std::os::fd::{AsRawFd, FromRawFd};
+#[cfg(target_os = "linux")]
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 /// A new file from `template` (ending in `XXXXXX`), open for reading and writing, close-on-exec: its descriptor and
 /// path, or `errno`.
+#[cfg(target_os = "linux")]
 pub fn temp_file(template: CString) -> Result<(i32, CString), i32> {
     let mut buf = template.into_bytes_with_nul();
     // SAFETY: `mkostemp` rewrites the template's trailing `X`s in place, preserving length and NUL termination.
@@ -19,6 +23,7 @@ pub fn temp_file(template: CString) -> Result<(i32, CString), i32> {
 }
 
 /// A new directory from `template` (ending in `XXXXXX`): its path, or `errno`.
+#[cfg(target_os = "linux")]
 pub fn temp_dir(template: CString) -> Result<CString, i32> {
     let mut buf = template.into_bytes_with_nul();
     // SAFETY: `mkdtemp` rewrites the template's trailing `X`s in place, preserving length and NUL termination.
@@ -28,6 +33,7 @@ pub fn temp_dir(template: CString) -> Result<CString, i32> {
 }
 
 /// Open a non-blocking, close-on-exec inotify watch on `dir` for created and moved-in entries.
+#[cfg(target_os = "linux")]
 pub fn watch_dir_created(dir: &Path) -> io::Result<File> {
     let path = CString::new(dir.as_os_str().as_bytes())
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
@@ -47,7 +53,17 @@ pub fn watch_dir_created(dir: &Path) -> io::Result<File> {
 }
 
 /// Atomically rename `from` to `to` only if `to` does not already exist (`renameat2` with `RENAME_NOREPLACE`).
+#[cfg(target_os = "linux")]
 pub fn rename_if_new(from: &Path, to: &Path) -> Result<(), i32> {
     rustix::fs::renameat_with(rustix::fs::CWD, from, rustix::fs::CWD, to, rustix::fs::RenameFlags::NOREPLACE)
         .map_err(|e| e.raw_os_error())
 }
+
+#[cfg(not(target_os = "linux"))]
+pub fn temp_file(_: CString) -> Result<(i32, CString), i32> { Err(libc::ENOTSUP) }
+#[cfg(not(target_os = "linux"))]
+pub fn temp_dir(_: CString) -> Result<CString, i32> { Err(libc::ENOTSUP) }
+#[cfg(not(target_os = "linux"))]
+pub fn watch_dir_created(_: &Path) -> io::Result<File> { Err(io::ErrorKind::Unsupported.into()) }
+#[cfg(not(target_os = "linux"))]
+pub fn rename_if_new(_: &Path, _: &Path) -> Result<(), i32> { Err(libc::ENOTSUP) }

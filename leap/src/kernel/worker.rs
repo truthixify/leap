@@ -622,6 +622,12 @@ impl BuildKernel {
         Self::start_bin_with_options(exe, inherit_pid, trust_log, owns_trust_log, trusted_store, !crate::instr::enabled())
     }
 
+    #[cfg(not(feature = "host"))]
+    fn start_bin_with_options(_: &std::path::Path, _: Option<u32>, _: Option<std::path::PathBuf>, _: bool, _: Option<&std::path::Path>, _: bool) -> Result<Self, String> {
+        Err("external kernel workers are disabled".into())
+    }
+
+    #[cfg(feature = "host")]
     fn start_bin_with_options(
         exe: &std::path::Path,
         inherit_pid: Option<u32>,
@@ -696,13 +702,18 @@ impl BuildKernel {
         }
     }
 
+    #[cfg(not(feature = "host"))]
+    pub fn open_session_on(_: u32) -> Result<Self, String> {
+        Err("external kernel workers are disabled".into())
+    }
+
+    #[cfg(feature = "host")]
     /// Open a fresh import-root session on the already-running kernel worker `pid`, avoiding spawning a new process.
     pub fn open_session_on(pid: u32) -> Result<Self, String> {
-        use std::os::linux::net::SocketAddrExt;
         static ROOT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let seq = ROOT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let sock_name = format!("leap-kernel-root-{}-{seq}", std::process::id());
-        let addr = std::os::unix::net::SocketAddr::from_abstract_name(fork_socket(pid))
+        let addr = leap_sys::process::abstract_socket(fork_socket(pid))
             .map_err(|e| e.to_string())?;
         let mut stream = std::os::unix::net::UnixStream::connect_addr(&addr)
             .map_err(|e| format!("connect to kernel control socket: {e}"))?;
@@ -750,10 +761,9 @@ impl BuildKernel {
     /// `import_section_async` replies, thawed with `threads` checking threads. Returns the session's endpoint and
     /// the count of sections replayed since `load_bootstrap_image` that are already included in the frozen snapshot.
     pub fn fork_async(&mut self, name: &str, threads: usize) -> Result<(EndpointId, usize), String> {
-        use std::os::linux::net::SocketAddrExt;
         let Self::Background(w) = self else { unreachable!("file builds use the kernel process") };
         w.drain_ready()?;
-        let addr = std::os::unix::net::SocketAddr::from_abstract_name(fork_socket(w.endpoint.pid))
+        let addr = leap_sys::process::abstract_socket(fork_socket(w.endpoint.pid))
             .map_err(|e| e.to_string())?;
         let mut stream = std::os::unix::net::UnixStream::connect_addr(&addr)
             .map_err(|e| format!("connect to kernel fork socket: {e}"))?;
@@ -795,10 +805,15 @@ impl BuildKernel {
         !w.retired.is_empty()
     }
 
+    #[cfg(not(feature = "host"))]
+    pub fn connect(_: &str) -> Result<Self, String> {
+        Err("external kernel workers are disabled".into())
+    }
+
+    #[cfg(feature = "host")]
     /// The kernel session another process opened for this one at the abstract socket `name` ([`BuildKernel::fork`]).
     pub fn connect(name: &str) -> Result<Self, String> {
-        use std::os::linux::net::SocketAddrExt;
-        let addr = std::os::unix::net::SocketAddr::from_abstract_name(name).map_err(|e| e.to_string())?;
+        let addr = leap_sys::process::abstract_socket(name).map_err(|e| e.to_string())?;
         let stream = std::os::unix::net::UnixStream::connect_addr(&addr).map_err(|e| format!("connect to kernel worker {name}: {e}"))?;
         let reader = stream.try_clone().map_err(|e| e.to_string())?;
         let fd = std::os::fd::AsRawFd::as_raw_fd(&reader);
@@ -2483,6 +2498,9 @@ impl CheckFailure {
 }
 
 pub struct Worker {
+    // A host-disabled session can never own a process or speak the worker protocol.
+    #[cfg(not(any(feature = "host", test)))]
+    host: std::convert::Infallible,
     /// The worker's process, when this process started it; a session another opened for it ends with its connection.
     child: Option<Child>,
     input: BufWriter<Box<dyn Write + Send>>,
@@ -2986,6 +3004,7 @@ impl Worker {
     // A transport failure loses the kernel environment. Panic in the active module or stand-in
     // so the build supervisor replays the checked prefix with a fresh kernel worker.
     /// The worker on these pipes, once it reports that it is ready.
+    #[cfg(any(feature = "host", test))]
     fn ready(child: Option<Child>, input: Box<dyn Write + Send>, output: Box<dyn Read + Send>, fd: std::os::fd::RawFd) -> Result<BuildKernel, String> {
         let mut worker = Worker {
             output: BufReader::new(output), input: BufWriter::new(input), fd, endpoint: EndpointId { pid: 0, slot: 0, serial: 0 }, child, pending: VecDeque::new(), submitted: 0, pending_imports: 0, pending_cached: VecDeque::new(), pending_replay: Vec::new(), unexposed: Vec::new(), pending_begin_module: None, settled_begin_module: None, pending_bootstrap: None, import_failure: None, deferred_failure: None, lost: None, child_exited: None,
@@ -3799,6 +3818,7 @@ fn is_eof_err(err: &str) -> bool {
     err.contains("failed to fill whole buffer") || err.contains("unexpected end of file")
 }
 
+#[cfg(feature = "host")]
 impl Drop for Worker {
     fn drop(&mut self) {
         // A panic ends the build: its retired workers end with it rather than wait for their sessions.
@@ -3968,10 +3988,9 @@ impl EndpointId {
     /// Cancel the endpoint's running check, if it still serves the same client; a session whose client has not
     /// connected yet ends.
     pub fn cancel(&self) {
-        use std::os::linux::net::SocketAddrExt;
         let message = [&self.slot.to_le_bytes()[..], &self.serial.to_le_bytes()].concat();
         if let Ok(socket) = std::os::unix::net::UnixDatagram::unbound()
-            && let Ok(address) = std::os::unix::net::SocketAddr::from_abstract_name(cancel_socket(self.pid))
+            && let Ok(address) = leap_sys::process::abstract_socket(cancel_socket(self.pid))
         {
             let _ = socket.send_to_addr(&message, &address);
         }
@@ -4390,13 +4409,12 @@ fn random_token() -> Result<[u8; 16], String> {
 }
 
 fn inherit_trust_from(old_pid: u32) -> Result<(), String> {
-    use std::os::linux::net::SocketAddrExt;
     let token = random_token()?;
     {
         let mut t = process_trust().lock().unwrap();
         t.inherit_token = Some(token);
     }
-    let addr = std::os::unix::net::SocketAddr::from_abstract_name(fork_socket(old_pid))
+    let addr = leap_sys::process::abstract_socket(fork_socket(old_pid))
         .map_err(|e| e.to_string())?;
     let mut stream = std::os::unix::net::UnixStream::connect_addr(&addr)
         .map_err(|e| format!("inherit kernel trust from {old_pid}: {e}"))?;
@@ -4449,8 +4467,7 @@ fn inherit_trust_from(old_pid: u32) -> Result<(), String> {
 }
 
 fn forward_commit_to_successor(succ_pid: u32, token: [u8; 16], index: u32, hash: crate::artifact::Hash) -> Result<(), String> {
-    use std::os::linux::net::SocketAddrExt;
-    let addr = std::os::unix::net::SocketAddr::from_abstract_name(fork_socket(succ_pid))
+    let addr = leap_sys::process::abstract_socket(fork_socket(succ_pid))
         .map_err(|e| e.to_string())?;
     let mut stream = std::os::unix::net::UnixStream::connect_addr(&addr)
         .map_err(|e| format!("forward commit to successor kernel {succ_pid}: {e}"))?;
@@ -4567,9 +4584,8 @@ fn in_session() -> bool {
 
 /// Take cancellations ([`EndpointId::cancel`]) on a thread of their own.
 fn listen_for_cancels() -> Result<(), String> {
-    use std::os::linux::net::SocketAddrExt;
     let name = cancel_socket(std::process::id());
-    let address = std::os::unix::net::SocketAddr::from_abstract_name(&name).map_err(|e| e.to_string())?;
+    let address = leap_sys::process::abstract_socket(&name).map_err(|e| e.to_string())?;
     let socket = std::os::unix::net::UnixDatagram::bind_addr(&address).map_err(|e| format!("{name}: {e}"))?;
     leap_sys::process::enable_dgram_passcred(&socket).map_err(|e| format!("{name}: passcred: {e}"))?;
     std::thread::Builder::new().name("kernel-cancel".into()).spawn(move || {
@@ -4589,7 +4605,7 @@ fn listen_for_cancels() -> Result<(), String> {
             slot.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
             // A session still waiting for its client takes this connection and ends with it at once.
             if let Some(name) = &session.1
-                && let Ok(address) = std::os::unix::net::SocketAddr::from_abstract_name(name)
+                && let Ok(address) = leap_sys::process::abstract_socket(name)
             {
                 let _ = std::os::unix::net::UnixStream::connect_addr(&address);
             }
@@ -4625,8 +4641,7 @@ fn publish_frozen(
 }
 
 fn open_session_slot(frozen: Option<std::sync::Arc<leap_kernel::snapshot::Frozen>>, name: &str, threads: usize) -> Result<EndpointId, String> {
-    use std::os::linux::net::SocketAddrExt;
-    let address = std::os::unix::net::SocketAddr::from_abstract_name(name).map_err(|e| e.to_string())?;
+    let address = leap_sys::process::abstract_socket(name).map_err(|e| e.to_string())?;
     let listener = std::os::unix::net::UnixListener::bind_addr(&address).map_err(|e| format!("{name}: {e}"))?;
     let mut host = HOST.lock().unwrap();
     // Prefer the lowest-indexed live idle slot, then the lowest-indexed dormant slot, before allocating a new slot so
@@ -4695,9 +4710,8 @@ fn write_ctrl_err(stream: &mut std::os::unix::net::UnixStream, msg: &str) {
 /// sessions (`CTRL_OPEN_ROOT`), and kernel-to-kernel trust handoff across restages (`CTRL_EXPORT_TRUST` /
 /// `CTRL_FORWARD_COMMIT`).
 fn listen_for_forks() -> Result<(), String> {
-    use std::os::linux::net::SocketAddrExt;
     let name = fork_socket(std::process::id());
-    let address = std::os::unix::net::SocketAddr::from_abstract_name(&name).map_err(|e| e.to_string())?;
+    let address = leap_sys::process::abstract_socket(&name).map_err(|e| e.to_string())?;
     let listener = std::os::unix::net::UnixListener::bind_addr(&address).map_err(|e| format!("{name}: {e}"))?;
     std::thread::Builder::new().name("kernel-forker".into()).spawn(move || {
         for conn in listener.incoming() {
@@ -7180,8 +7194,7 @@ mod tests {
         let err = kernel.fork_async(&name("gone"), 1).unwrap_err();
         assert!(!err.is_empty());
         // One that takes the request and hangs up, as a kernel process that ends while answering does.
-        use std::os::linux::net::SocketAddrExt;
-        let address = std::os::unix::net::SocketAddr::from_abstract_name(fork_socket(pid)).unwrap();
+        let address = leap_sys::process::abstract_socket(fork_socket(pid)).unwrap();
         let listener = std::os::unix::net::UnixListener::bind_addr(&address).unwrap();
         let hang_up = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();

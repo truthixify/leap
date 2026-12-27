@@ -29,6 +29,10 @@ pub(crate) fn set_cancelled(cancelled: bool) {
 /// Fast check polled by `Meta::over_heartbeats()` to abort stale elaborations immediately.
 #[inline]
 pub(crate) fn is_cancelled() -> bool {
+    #[cfg(feature = "embedded")]
+    if crate::embedded::isolated() {
+        return crate::embedded::stopped();
+    }
     LSP_CANCELLED.load(Ordering::Relaxed)
 }
 

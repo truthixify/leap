@@ -3172,6 +3172,13 @@ impl<'a> Engine<'a> {
     }
 
     fn with_cache(&mut self, name: Name, c: &Ctx, s: &mut St, p: impl FnOnce(&mut Self, &Ctx, &mut St)) {
+        // A cached parser always produces exactly one node. Interrupting an
+        // arbitrary combinator can push a missing node where none is allowed.
+        #[cfg(feature = "embedded")]
+        if crate::embedded::isolated() && (crate::embedded::stopped() || !crate::stack::ok()) {
+            s.mk_unexpected("parse interrupted", true);
+            return;
+        }
         let key = (s.pos, name);
         if let Some(es) = s.cache.get(&key)
             && let Some(r) = es.iter().find(|r| r.ctx.same_cacheable(c))

@@ -395,14 +395,6 @@ pub(crate) fn measure_command(out: &Path, args: &[String]) -> io::Result<i32> {
 mod tests {
     use super::*;
 
-    /// Process `pid`'s row, its `smaps_rollup` walked when `walk`.
-    fn read(pid: u32, parent: Option<u32>, file_pss: &mut FilePss, walk: bool) -> io::Result<Process> {
-        match cheap(pid, parent)? {
-            Ok(c) => process(c, file_pss, walk),
-            Err(row) => Ok(row),
-        }
-    }
-
     /// Between boundaries a module's sampler walks a process it never walked or one that grew; a tree's sampler walks
     /// one it walked long enough ago; neither sooner than the process's interval.
     #[test]
@@ -434,6 +426,19 @@ mod tests {
         assert!(!peaks.observe(50, 60, &None, 102, 1));
         assert_eq!((peaks.peak_rss, peaks.parent_peak_rss, peaks.workers_peak_rss), (Some(120), 100, 60));
         assert_eq!((peaks.peak_module.as_deref(), peaks.peak_pid, peaks.peak_sample), (Some("first"), 101, 7));
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod clone_tests {
+    use super::*;
+
+    /// Process `pid`'s row, its `smaps_rollup` walked when `walk`.
+    fn read(pid: u32, parent: Option<u32>, file_pss: &mut FilePss, walk: bool) -> io::Result<Process> {
+        match cheap(pid, parent)? {
+            Ok(c) => process(c, file_pss, walk),
+            Err(row) => Ok(row),
+        }
     }
 
     /// Serialize `clone()` tests so `CLONE_VM` never runs concurrently with a private-VM `clone()` child.

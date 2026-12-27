@@ -98,7 +98,7 @@ mod trie;
 mod test_util;
 #[cfg(test)]
 mod views_current;
-#[cfg(test)]
+#[cfg(all(test, feature = "host"))]
 mod registrations_bound;
 
 use super::Elab;
@@ -3176,7 +3176,9 @@ impl<C: Core> Meta<C> {
             name, begin: m.ir.begin, size: m.ir.size, hash,
         }).collect();
         log_meta("image_hashes");
+        #[cfg(feature = "host")]
         let mode = native_mode();
+        #[cfg(feature = "host")]
         if mode != NativeMode::Off {
             // The toolchain's library compiles Lean's own modules and the meta layer's, as stock ships its own compiled;
             // the dependencies' code and the build's own run interpreted, as in stock.
@@ -6111,6 +6113,7 @@ pub fn module_ir_difference<C: Core>(e: &mut Elab<C>, module: &str, known: &[(cr
 enum NativeMode { On, Off, Profile }
 
 fn native_mode() -> NativeMode {
+    if !cfg!(feature = "host") { return NativeMode::Off; }
     match std::env::var("LEAP_NATIVE").as_deref() {
         Err(_) => NativeMode::On,
         Ok("off") => NativeMode::Off,
@@ -6237,6 +6240,10 @@ pub(crate) fn read_only_home() -> Result<Option<std::path::PathBuf>, String> {
 /// Whether `dir` can be written, made if missing: `Ok(false)` only for a refusal (read-only filesystem, no permission),
 /// any other failure (a full disk) an error rather than a reason to cache elsewhere. The probe is an unnamed file
 /// (`O_TMPFILE`), so processes sharing the directory cannot collide on it.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn writable(_: &std::path::Path) -> std::io::Result<bool> { Err(std::io::ErrorKind::Unsupported.into()) }
+
+#[cfg(target_os = "linux")]
 pub(crate) fn writable(dir: &std::path::Path) -> std::io::Result<bool> {
     use std::os::unix::fs::OpenOptionsExt;
     let refused = |e: &std::io::Error| {
@@ -6707,6 +6714,7 @@ mod startup_cache_tests {
 
 /// The toolchain's modules on the Lean path `path`: every module of Lean's own (`core_module`) in the directory that has
 /// `Init`, and the meta layer's in the directory that has `LeapMeta`, by name, with their paths without extension.
+#[cfg(feature = "host")]
 fn toolchain_images(path: &str) -> Vec<(String, std::path::PathBuf)> {
     let dir_of = |root: &str| path.split(':').map(std::path::Path::new).find(|d| d.join(root).with_extension("olean").exists())
         .unwrap_or_else(|| panic!("no {root}.olean on LEAP_LEAN_PATH {path}"));
@@ -6745,6 +6753,7 @@ fn toolchain_images(path: &str) -> Vec<(String, std::path::PathBuf)> {
 /// (e.g. `LEAP_NATIVE=profile`) is built into the user's writable cache (`native/toolchain/`) instead of the
 /// distribution. In an isolated run (`cache_base_dir().is_some()`), only the bundled library or the read-only home
 /// cache's `native/toolchain/` is trusted: never the project-writable run cache.
+#[cfg(feature = "host")]
 fn toolchain_library(path: &str, hashes: &mut lean_rt::native::HashCache, profile: bool) -> std::path::PathBuf {
     let key = toolchain_library_key(path, hashes, profile);
     let bundled = bundled_toolchain_library_path(&key);
@@ -6779,6 +6788,7 @@ fn toolchain_library(path: &str, hashes: &mut lean_rt::native::HashCache, profil
     bundled
 }
 
+#[cfg(feature = "host")]
 fn build_toolchain_library(lib: &std::path::Path, in_cache: bool, profile: bool) {
     // Unit tests run in the test harness's executable, which has no leap-elab commands: they build in process.
     #[cfg(test)]
@@ -6803,6 +6813,7 @@ fn build_toolchain_library(lib: &std::path::Path, in_cache: bool, profile: bool)
     assert!(lib.exists(), "building the toolchain's native library made no {}", lib.display());
 }
 
+#[cfg(feature = "host")]
 fn toolchain_library_key(path: &str, hashes: &mut lean_rt::native::HashCache, profile: bool) -> String {
     let exe = std::env::current_exe().expect("this executable");
     let binary = hashes.file(&exe).unwrap_or_else(|e| panic!("{}: {e}", exe.display()));
@@ -6813,11 +6824,13 @@ fn toolchain_library_key(path: &str, hashes: &mut lean_rt::native::HashCache, pr
     lean_native::toolchain_key(&binary, images, profile)
 }
 
+#[cfg(feature = "host")]
 fn bundled_toolchain_library_path(key: &str) -> std::path::PathBuf {
     let exe = std::env::current_exe().expect("this executable");
     exe.parent().expect("the binary's directory").join("native").join(format!("{key}.so"))
 }
 
+#[cfg(feature = "host")]
 fn cached_toolchain_library_path(cache_root: &std::path::Path, key: &str) -> std::path::PathBuf {
     cache_root.join("native/toolchain").join(format!("{key}.so"))
 }
@@ -6827,6 +6840,7 @@ fn cached_toolchain_library_path(cache_root: &std::path::Path, key: &str) -> std
 /// exists; one process at a time. With `--cache`, writes into the user's cache (`native/toolchain/`) rather than
 /// beside the executable (disallowed in an isolated run whose cache is project-writable). Then removes the other
 /// libraries next to it unused for an hour.
+#[cfg(feature = "host")]
 pub fn native_env(args: &[String]) {
     let (in_cache, profile) = match args {
         [] => (false, false),
@@ -7135,6 +7149,13 @@ fn import_obj_cached(
     persisted
 }
 
+#[cfg(not(feature = "host"))]
+fn artifact_image_with(
+    _module: &str,
+    _cache: &mut ArtifactImageCache,
+) -> Option<lean_rt::images::Provided> { None }
+
+#[cfg(feature = "host")]
 /// The image of `module`, a module the build's dependency set built, made from its artifact: each `.olean` part a
 /// `ModuleData` of the module's imports and the entries its artifact holds for that part, its constants the native
 /// environment's, which the `ModuleData` Lean code gets for it makes on first access (`env::artifact_module_data`). Its IR is the artifact's, but for the modules of stock's toolchain, whose IR is the runtime's own
@@ -7264,6 +7285,10 @@ fn artifact_image_with(
     })
 }
 
+#[cfg(not(feature = "host"))]
+fn toolchain_set() -> Option<std::rc::Rc<FxHashMap<String, DependencyImage>>> { None }
+
+#[cfg(feature = "host")]
 /// The toolchain our stack built, by module: `LEAP_TOOLCHAIN` names a dependency set of Lean core's modules, whose
 /// images, IR included, are made from their artifacts ([`artifact_image_with`]), and the native library is compiled from
 /// that IR (`native_env`), so the code run and the entries read are one build's. `None`: stock's toolchain, on
@@ -7334,8 +7359,16 @@ fn toolchain_set() -> Option<std::rc::Rc<FxHashMap<String, DependencyImage>>> {
     }).clone())
 }
 
+#[cfg(not(feature = "host"))]
+fn runtime_search_path() -> Option<String> { None }
+
+#[cfg(feature = "host")]
 /// A complete artifact toolchain needs a search path only for optional stock comparisons.
 fn runtime_search_path() -> Option<String> {
+    #[cfg(feature = "embedded")]
+    if crate::embedded::isolated() {
+        return None;
+    }
     std::env::var("LEAP_LEAN_PATH").ok().or_else(|| {
         toolchain_set().is_some_and(|set| set.contains_key("LeapMeta")).then(String::new)
     })

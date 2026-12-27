@@ -559,12 +559,35 @@ pub struct Base<'a> {
     pub table: &'a [u32],
 }
 
+use crate::name::MapPrefix;
+
+struct BaseTables {
+    nodes: BaseNodes,
+    info: MapPrefix<Info>,
+    properties: MapPrefix<u16>,
+    table: MapPrefix<u32>,
+}
+
+impl From<Base<'static>> for BaseTables {
+    fn from(base: Base<'static>) -> Self {
+        Self {
+            nodes: base.nodes,
+            info: MapPrefix::from_static(base.info),
+            properties: MapPrefix::from_static(base.properties),
+            table: MapPrefix::from_static(base.table),
+        }
+    }
+}
+
 /// The first id of the persistent segment of levels, level lists, big numbers and strings: what
 /// [`crate::env::Store::persist`] copies there outlives the declaration that made it. Persisted terms have ids
 /// from `base + LOCAL_CAP`, after the declaration's own.
 pub const PERSIST_BASE: u32 = 1 << 30;
 /// The index range reserved for terms local to a declaration or the ingest of an environment.
+#[cfg(feature = "host")]
 pub const LOCAL_CAP: usize = 1 << 28;
+#[cfg(not(feature = "host"))]
+pub const LOCAL_CAP: usize = 1 << 20;
 
 type Slab<T> = crate::name::Slab<T, LOCAL_CAP>;
 type PersistedSlab<T> = crate::name::PersistedSlab<T, LOCAL_CAP>;
@@ -792,9 +815,9 @@ impl<'a, T> IntoIterator for &'a Pool<T> {
 /// while the writer elaborates later declarations.
 pub(crate) struct PublishedExpressions {
     base: BaseNodes,
-    base_info: &'static [Info],
-    base_properties: &'static [u16],
-    base_table: &'static [u32],
+    base_info: MapPrefix<Info>,
+    base_properties: MapPrefix<u16>,
+    base_table: MapPrefix<u32>,
     base_limits: [u32; 5],
     inherited: ExprPrefix,
     bignats: PublishedPool<BigUint>,
@@ -872,8 +895,8 @@ impl PublishedExpressions {
     pub(crate) fn at(&self, expr: Expr) -> Option<(Node, Properties)> {
         let index = expr.0 as usize;
         if let Some(&node) = self.base.get(index) {
-            let short = self.base_properties[index];
-            let properties = if short == u16::MAX { self.base_info[index].data } else { u32::from(short) };
+            let short = self.base_properties.as_slice().get(index).copied().unwrap_or(u16::MAX);
+            let properties = if short == u16::MAX { self.base_info.as_slice()[index].data } else { u32::from(short) };
             return Some((node, Properties(properties)));
         }
         let index = index - self.base.len();
@@ -883,7 +906,7 @@ impl PublishedExpressions {
     }
 
     pub(crate) fn branch(self, buffers: ExprBuffers) -> Exprs {
-        let base = Base {
+        let base = BaseTables {
             nodes: self.base, info: self.base_info, properties: self.base_properties, table: self.base_table,
         };
         let mut ex = Exprs::from_parts(base, self.bignats.branch(), self.strs.branch(), self.kvs.branch(),
@@ -918,9 +941,9 @@ enum NodeRef<'a> {
 
 pub struct Exprs {
     base_nodes: BaseNodes,
-    base_info: &'static [Info],
-    base_properties: &'static [u16],
-    base_table: &'static [u32],
+    base_info: MapPrefix<Info>,
+    base_properties: MapPrefix<u16>,
+    base_table: MapPrefix<u32>,
     base_id_mask: u32,
     nodes: Slab<StoredNode>,
     properties: Slab<u32>,
@@ -993,18 +1016,35 @@ impl Exprs {
     pub fn census_node_bytes() -> usize { std::mem::size_of::<StoredNode>() + 4 }
 
     pub fn new(base: Base<'static>, bignats: Vec<BigUint>, strs: Vec<Box<str>>, kvs: Vec<Box<[(Name, KVal)]>>) -> Exprs {
-        Exprs::from_parts(base, Pool::new(bignats), Pool::new(strs), Pool::new(kvs), None, ExprBuffers::default())
+        Exprs::from_parts(base.into(), Pool::new(bignats), Pool::new(strs), Pool::new(kvs), None, ExprBuffers::default())
     }
 
-    fn from_parts(base: Base<'static>, bignats: Pool<BigUint>, strs: Pool<Box<str>>, kvs: Pool<Box<[(Name, KVal)]>>, prefix: Option<Box<ExprPrefix>>, buffers: ExprBuffers) -> Exprs {
-        assert_eq!(base.nodes.len(), base.info.len(), "a base with a node count unlike its info count");
-        assert_eq!(base.nodes.len(), base.properties.len());
+    /// A complete immutable snapshot already has the original open-addressing table.
+    /// Use full IDs and read property words from info.bin to avoid building an on-disk cache.
+    #[cfg(feature = "embedded")]
+    pub(crate) fn from_snapshot(nodes: BaseNodes, info: memmap2::Mmap, table: memmap2::Mmap,
+        bignats: Vec<BigUint>, strs: Vec<Box<str>>, kvs: Vec<Box<[(Name, KVal)]>>) -> Self {
+        let base = BaseTables {
+            nodes,
+            info: MapPrefix::from_mmap(info, None),
+            properties: MapPrefix::from_static(&[]),
+            table: MapPrefix::from_mmap(table, None),
+        };
+        Self::from_parts(base, Pool::new(bignats), Pool::new(strs), Pool::new(kvs), None, ExprBuffers::default())
+    }
+
+    fn from_parts(base: BaseTables, bignats: Pool<BigUint>, strs: Pool<Box<str>>, kvs: Pool<Box<[(Name, KVal)]>>, prefix: Option<Box<ExprPrefix>>, buffers: ExprBuffers) -> Exprs {
+        assert_eq!(base.nodes.len(), base.info.as_slice().len(), "a base with a node count unlike its info count");
+        let raw = base.properties.as_slice().is_empty();
+        assert!(raw || base.nodes.len() == base.properties.as_slice().len());
         let base_len = u32::try_from(base.nodes.len()).expect("the base fits in an expression ID");
         let first_persisted = base_len.checked_add(LOCAL_CAP as u32).expect("space for local expression IDs");
         // Keep the rest of the expression ID space available. The reservation and backing file are sparse.
         let local_start = base_len + prefix.as_ref().map_or(0, |p| p.nodes.local.as_slice().len() as u32);
         let private_persist_start = first_persisted + prefix.as_ref().map_or(0, |p| p.nodes.persisted.as_slice().len() as u32);
         let persistent_capacity = (EXPR_ID_END - private_persist_start) as usize;
+        #[cfg(not(feature = "host"))]
+        let persistent_capacity = persistent_capacity.min(1 << 20);
         assert!(persistent_capacity > 0, "space for persistent expression IDs");
         let (nodes, properties) = match buffers.0 {
             Some((nodes, properties)) => (nodes.recycle(persistent_capacity), properties.recycle(persistent_capacity)),
@@ -1016,7 +1056,7 @@ impl Exprs {
             base_info: base.info,
             base_properties: base.properties,
             base_table: base.table,
-            base_id_mask: index_mask(base_len),
+            base_id_mask: if raw { u32::MAX } else { index_mask(base_len) },
             nodes,
             properties,
             local: LocalTable::new(),
@@ -1099,7 +1139,7 @@ impl Exprs {
     pub fn properties(&self, e: Expr) -> Properties {
         if let Some(index) = e.0.checked_sub(self.direct_start) {
             Properties(*self.properties.at(index as usize))
-        } else if let Some(&short) = self.base_properties.get(e.0 as usize)
+        } else if let Some(&short) = self.base_properties.as_slice().get(e.0 as usize)
             && short != u16::MAX
         {
             Properties(u32::from(short))
@@ -1110,7 +1150,7 @@ impl Exprs {
 
     #[inline(never)]
     fn other_properties(&self, e: Expr) -> Properties {
-        if let Some(info) = self.base_info.get(e.0 as usize) {
+        if let Some(info) = self.base_info.as_slice().get(e.0 as usize) {
             Properties(info.data)
         } else {
             let prefix = self.prefix.as_ref().unwrap();
@@ -1221,8 +1261,8 @@ impl Exprs {
             Arc::new(table)
         }).clone());
         PublishedExpressions {
-            base: self.base_nodes.clone(), base_info: self.base_info, base_properties: self.base_properties,
-            base_table: self.base_table, base_limits: self.base_limits,
+            base: self.base_nodes.clone(), base_info: self.base_info.clone(), base_properties: self.base_properties.clone(),
+            base_table: self.base_table.clone(), base_limits: self.base_limits,
             inherited: ExprPrefix {
                 nodes: Segment::new(&self.nodes, checkpoint),
                 properties: Segment::new(&self.properties, checkpoint),
@@ -1260,7 +1300,7 @@ impl Exprs {
     }
     /// The size of the base's table.
     pub fn base_table_len(&self) -> usize {
-        self.base_table.len()
+        self.base_table.as_slice().len()
     }
     fn local_segments(&self) -> impl Iterator<Item = (&[StoredNode], &[u32])> {
         self.prefix.as_ref().map(|p| (p.nodes.local.as_slice(), p.properties.local.as_slice()))
@@ -1280,7 +1320,7 @@ impl Exprs {
     }
     /// Write the base's info followed by the local hashes and properties in term-ID order.
     pub fn write_info(&self, out: &mut impl std::io::Write) -> std::io::Result<()> {
-        out.write_all(bytemuck::cast_slice(self.base_info))?;
+        out.write_all(bytemuck::cast_slice(self.base_info.as_slice()))?;
         let mut buffer = Vec::with_capacity(4096);
         for (nodes, properties) in self.local_segments().flat_map(|(nodes, props)| nodes.chunks(4096).zip(props.chunks(4096))) {
             buffer.clear();
@@ -1294,7 +1334,7 @@ impl Exprs {
         self.local_segments().flat_map(|(nodes, _)| nodes.iter().map(StoredNode::hash))
     }
     pub fn snapshot_table(&self) -> Vec<u32> {
-        let hashes = self.base_info.iter().map(|info| info.hash).chain(self.local_hashes());
+        let hashes = self.base_info.as_slice().iter().map(|info| info.hash).chain(self.local_hashes());
         build_table(self.len(), hashes)
     }
     pub fn local_len(&self) -> usize {
@@ -1375,7 +1415,7 @@ impl Exprs {
     }
 
     fn base_find(&self, n: &Node, h: u32) -> Option<Expr> {
-        let t = self.base_table;
+        let t = self.base_table.as_slice();
         if t.is_empty() {
             return None;
         }
@@ -1397,7 +1437,7 @@ impl Exprs {
     }
 
     fn base_find_app(&self, f: u32, a: u32, h: u32) -> Option<Expr> {
-        let t = self.base_table;
+        let t = self.base_table.as_slice();
         if t.is_empty() {
             return None;
         }

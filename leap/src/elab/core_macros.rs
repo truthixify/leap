@@ -98,6 +98,33 @@ pub(super) fn quote_str(s: &str) -> String {
 
 impl<C: Core> Elab<C> {
     /// Builtin macros shared by term elaboration and explicit macro expansion.
+    /// `Init.NotationExtra.expandExplicitBinders`. Build one scoped function per
+    /// identifier, from right to left, preserving the source of names and types.
+    fn expand_explicit_binders(&mut self, scope: u64, name: &str, binders: &Syntax, mut body: Syntax) -> R<Syntax> {
+        let op = self.core_macro_global(scope, name);
+        let group = binders.arg(0);
+        let unbracketed = self.m.st_ref().names.display(group.kind()) == "Lean.unbracketedExplicitBinders";
+        let groups = if unbracketed { std::slice::from_ref(&group) } else { group.args() };
+        for binder in groups.iter().rev() {
+            let (idents, ty) = if unbracketed {
+                let spec = binder.arg(1);
+                (binder.arg(0), (!spec.args().is_empty()).then(|| spec.arg(1)))
+            } else if self.m.st_ref().names.display(binder.kind()) == "Lean.bracketedExplicitBinders" {
+                (binder.arg(1), Some(binder.arg(3)))
+            } else {
+                return crate::meta::err("unexpected explicit binder");
+            };
+            for id in idents.args().iter().rev() {
+                let ident = id.arg(0);
+                let x = if ident.is_ident() { ident } else { self.hole_from(id) };
+                let param = if let Some(t) = &ty { self.ds_explicit_binder(x, t.clone()) } else { x };
+                let fun = self.ds_fun(vec![param], body);
+                body = self.ds_app(op.clone(), vec![fun]);
+            }
+        }
+        Ok(body)
+    }
+
     pub(super) fn builtin_term_macro(&mut self, stx: &Syntax) -> Option<R<Option<Syntax>>> {
         let k = stx.kind();
         if k == self.k.struct_inst {
@@ -161,6 +188,10 @@ impl<C: Core> Elab<C> {
             return Some(Ok(self.do_if_macro(stx)));
         }
         let kind = self.m.st_ref().names.display(k);
+        if matches!(kind.as_str(), "term∃_,_" | "termExists_,_") {
+            let scope = self.fresh_macro_scope();
+            return Some(self.expand_explicit_binders(scope, "Exists", &stx.arg(1), stx.arg(3)).map(Some));
+        }
         if let Some(&(_, elab, atom, f)) = OPERATORS.iter().find(|o| o.0 == kind) {
             let sc = self.fresh_macro_scope();
             let f = self.core_macro_global(sc, f);

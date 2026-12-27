@@ -457,6 +457,10 @@ impl<C: Core> Elab<C> {
         if stx.is_missing() {
             return Ok(());
         }
+        #[cfg(feature = "embedded")]
+        if k == self.k.tactic_rfl && crate::embedded::isolated() {
+            return self.tac_apply_rfl(goals);
+        }
         if k == self.k.tactic_rfl || !self.module_macros_for(k).is_empty() {
             if let Some(result) = self.lean_meta_tactic(stx, goals) {
                 return result;

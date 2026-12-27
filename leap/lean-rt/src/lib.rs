@@ -2,10 +2,7 @@
 //! of the IR stock Lean compiles meta code to (see `leap/META.md`).
 
 /// The host's target triple: what `System.Platform.getTarget` reports and native code is compiled for.
-#[cfg(target_arch = "x86_64")]
-pub const TARGET_TRIPLE: &str = "x86_64-unknown-linux-gnu";
-#[cfg(target_arch = "aarch64")]
-pub const TARGET_TRIPLE: &str = "aarch64-unknown-linux-gnu";
+pub const TARGET_TRIPLE: &str = env!("LEAN_TARGET");
 
 pub mod calls;
 pub mod capi;
@@ -27,7 +24,12 @@ pub mod ownership;
 pub mod prog;
 pub mod prims;
 pub mod region;
+#[cfg(feature = "host")]
 pub(crate) mod segv;
+#[cfg(not(feature = "host"))]
+pub(crate) mod segv {
+    pub(crate) fn frames() -> String { std::backtrace::Backtrace::capture().to_string() }
+}
 pub mod tasks;
 pub mod typed;
 pub mod view;

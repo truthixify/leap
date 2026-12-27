@@ -7,7 +7,6 @@
 //! template without keeping a per-file relay process alive.
 use crate::build::lsp_env::{BaseSpec, LspBase};
 use std::io::{Read, Write};
-use std::os::linux::net::SocketAddrExt;
 use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
 use std::time::{Duration, Instant};
 
@@ -59,7 +58,7 @@ pub(crate) fn cache_failure(name: &str) -> Option<String> {
 }
 
 pub(crate) fn address(name: &str) -> SocketAddr {
-    SocketAddr::from_abstract_name(name).expect("an abstract socket name")
+    leap_sys::process::abstract_socket(name).expect("an abstract socket name")
 }
 
 /// Probe whether the template at abstract socket `name` is already bound and listening.

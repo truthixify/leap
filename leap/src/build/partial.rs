@@ -448,6 +448,7 @@ static FETCH_FAILED: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex:
 /// The decompressed frame of the deferred pack that `d` names, fetched by range: refused when this process may not
 /// download ([`fetch_allowed`]) or a fetch from the pack failed before, so that completions from a pack that cannot be
 /// fetched fail at once.
+#[cfg(feature = "host")]
 fn fetch_frame(d: &Deferred) -> Result<Vec<u8>, String> {
     fetch_allowed()?;
     let failed = |url: &str| FETCH_FAILED.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(u, _)| u == url).map(|(_, c)| c.clone());
@@ -645,6 +646,7 @@ pub(crate) fn complete_sections(ats: &[crate::kernel::worker::SectionAt]) {
 /// a reader mapped of the prefix stays as it was and its store (a dependency set's, a build's) holds the artifact whole.
 /// A file that is neither, shorter than its directory names with no record of that cut, is as it is: its readers
 /// refuse it.
+#[cfg(feature = "host")]
 pub(crate) fn whole(path: &Path, hash: &Hash) -> Result<PathBuf, CacheError> {
     let fail = |cause: String| CacheError { artifact: *hash, module: None, theorem: None, cause };
     let cache = crate::artifact::user_cache();
@@ -1178,4 +1180,17 @@ pub(crate) mod tests {
         env.thm_value(&st, value).expect("completed theorem in artifact");
         panic!("the proof read");
     }
+}
+
+#[cfg(not(feature = "host"))]
+fn fetch_frame(_: &Deferred) -> Result<Vec<u8>, String> {
+    Err("remote artifact completion is disabled".into())
+}
+
+#[cfg(not(feature = "host"))]
+pub(crate) fn whole(_: &Path, hash: &Hash) -> Result<PathBuf, CacheError> {
+    Err(CacheError {
+        artifact: *hash, module: None, theorem: None,
+        cause: "external artifact loading is disabled".into(),
+    })
 }

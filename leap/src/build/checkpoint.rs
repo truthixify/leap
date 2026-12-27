@@ -5849,9 +5849,11 @@ impl Watch {
             let mut at = 0;
             while at < n {
                 // `struct inotify_event`: wd, mask, cookie, len, then `len` bytes of NUL-padded name.
+                #[cfg(target_os = "linux")]
                 let mask = u32::from_ne_bytes(buf[at + 4..at + 8].try_into().unwrap());
                 let len = u32::from_ne_bytes(buf[at + 12..at + 16].try_into().unwrap()) as usize;
                 let name = &buf[at + 16..at + 16 + len];
+                #[cfg(target_os = "linux")]
                 if mask & libc::IN_Q_OVERFLOW != 0 { complete = false; }
                 seen(&name[..name.iter().position(|&b| b == 0).unwrap_or(len)]);
                 at += 16 + len;

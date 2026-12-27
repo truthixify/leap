@@ -25,6 +25,10 @@ pub(crate) use leap_sys::uv::UvHandle;
 pub use leap_sys::uv::{used, uv_loop};
 
 /// Dispatch pending completions, or run the event loop once if it can make progress.
+#[cfg(not(feature = "host"))]
+pub fn run_once<H: Host>(rt: &mut Rt<H>) -> R<bool> { crate::tasks::run_event_completions(rt) }
+
+#[cfg(feature = "host")]
 pub fn run_once<H: Host>(rt: &mut Rt<H>) -> R<bool> {
     if inside_run() {
         // libuv's loop does not run inside its own callbacks.
@@ -42,6 +46,10 @@ pub fn run_once<H: Host>(rt: &mut Rt<H>) -> R<bool> {
 }
 
 /// Dispatch ready I/O callbacks without sleeping while another runtime may complete a task.
+#[cfg(not(feature = "host"))]
+pub(crate) fn poll_nowait<H: Host>(rt: &mut Rt<H>) -> R<()> { crate::tasks::run_event_completions(rt).map(|_| ()) }
+
+#[cfg(feature = "host")]
 pub(crate) fn poll_nowait<H: Host>(rt: &mut Rt<H>) -> R<()> {
     if inside_run() {
         return crate::interp::trap("a task blocked inside an event callback");

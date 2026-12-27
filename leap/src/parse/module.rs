@@ -115,6 +115,11 @@ impl File {
             if !s.has_error() {
                 e.run(ps.command, &c, &mut s);
             }
+            #[cfg(feature = "embedded")]
+            if crate::embedded::isolated() && (crate::embedded::stopped() || crate::stack::exceeded()) {
+                // The session discards the command. Do not start error recovery.
+                return Stx::Missing;
+            }
             for (pos, trailing, err) in s.recovered.drain(..) {
                 self.errors.push(err.report(pos, trailing));
             }

@@ -348,6 +348,7 @@ pub fn load_global_lazy(lib: &std::path::Path) -> Result<(), String> {
 }
 
 /// Initialize the linked CaDiCaL external class once before any `lean_cadical_*` call.
+#[cfg(feature = "host")]
 pub fn ensure_cadical_init() {
     static INIT: std::sync::Once = std::sync::Once::new();
     INIT.call_once(|| {
@@ -360,6 +361,10 @@ pub fn ensure_cadical_init() {
 }
 
 /// Resolve an exported C symbol in this process (initializing CaDiCaL on first `lean_cadical_*` lookup).
+#[cfg(not(feature = "host"))]
+pub fn symbol_address(_: &str) -> Option<usize> { None }
+
+#[cfg(feature = "host")]
 pub fn symbol_address(name: &str) -> Option<usize> {
     if name.starts_with("lean_cadical_") {
         ensure_cadical_init();
@@ -452,7 +457,7 @@ mod tests {
         }
     }
 
-    #[cfg(not(miri))]
+    #[cfg(all(not(miri), feature = "host"))]
     #[test]
     fn cadical_in_process() {
         ensure_cadical_init();

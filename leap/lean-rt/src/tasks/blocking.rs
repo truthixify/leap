@@ -2,10 +2,12 @@
 #![forbid(unsafe_code)]
 use super::{block, complete, pending_task, running, spawn};
 use crate::interp::{Host, R, Rt, trap};
+#[cfg(feature = "host")]
 use crate::prims::uv::UvHandle;
 use crate::obj::Obj;
 use rustc_hash::FxHashMap;
 use std::cell::{Cell, RefCell};
+#[cfg(feature = "host")]
 use std::ffi::c_void;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -36,7 +38,10 @@ impl<T> WorkSender<T> {
         let address = self.handle.take().expect("a work result is sent once");
         *self.outcome.lock().unwrap() = Some(outcome);
         // The receiver's loop keeps this handle until its notification is delivered.
+        #[cfg(feature = "host")]
         leap_sys::uv::async_send(address);
+        #[cfg(not(feature = "host"))]
+        let _ = address;
     }
 }
 
@@ -76,6 +81,7 @@ impl<T> WorkReceiver<T> {
     }
 }
 
+#[cfg(feature = "host")]
 extern "C" fn on_ended(handle: *mut c_void) {
     let handle = UvHandle::of_callback(handle);
     if let Some(delivered) = PENDING_WORK.with(|p| p.borrow_mut().remove(&handle.addr())) {
@@ -86,6 +92,12 @@ extern "C" fn on_ended(handle: *mut c_void) {
 
 /// Create a result channel whose sender can be moved to a worker. The event loop owns the notification until
 /// the worker publishes or drops the sender.
+#[cfg(not(feature = "host"))]
+pub fn background_work<T: Send + 'static>() -> R<(WorkSender<T>, WorkReceiver<T>)> {
+    trap("background IO requires the host runtime")
+}
+
+#[cfg(feature = "host")]
 pub fn background_work<T: Send + 'static>() -> R<(WorkSender<T>, WorkReceiver<T>)> {
     let handle = match UvHandle::async_handle(on_ended) {
         Ok(h) => h,
@@ -143,7 +155,7 @@ fn has_concurrent_work<H: Host>(rt: &Rt<H>) -> bool {
         || !rt.tasks.event_completions.is_empty()
         || !rt.tasks.dependents.is_empty()
         || !rt.background_tasks.is_empty()
-        || leap_sys::uv::loop_alive()
+        || event_loop_active()
 }
 
 /// Run a blocking call while the event loop and other tasks can make progress.
@@ -163,3 +175,9 @@ pub fn blocking<H: Host, T: Send + 'static>(rt: &mut Rt<H>, f: impl FnOnce() -> 
     }
     receiver.wait(rt)
 }
+
+
+#[cfg(feature = "host")]
+fn event_loop_active() -> bool { leap_sys::uv::loop_alive() }
+#[cfg(not(feature = "host"))]
+fn event_loop_active() -> bool { false }

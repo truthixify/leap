@@ -2219,7 +2219,8 @@ impl<C: Core> Elab<C> {
     /// `DiscrTree` deduplication), then applying ordered per-table erasures from `actions`.
     pub(crate) fn lean_meta_simprocs(&mut self, ctx: &mut SimpCtx, only: bool, actions: &[crate::elab::simp_args::SimprocArg]) -> crate::meta::R<()> {
         use crate::elab::simp_args::SimprocArg;
-        let mut meta = super::Meta::enter(self).expect("the meta layer runs the simp that calls back");
+        // Without the Lean interpreter the native simplifier has no extension callbacks.
+        let Some(mut meta) = super::Meta::enter(self) else { return Ok(()) };
         let rt = &mut meta.rt;
         let r = (|| -> R<crate::meta::R<()>> {
             let module = rt.elab().module;
@@ -2307,7 +2308,7 @@ impl<C: Core> Elab<C> {
     /// Whether Lean registers a simp extension (`getSimpExtension?`) or a simproc extension
     /// (`Simp.getSimprocExtension?`) under the name `n`: a simp set `simp`'s arguments may name.
     pub(crate) fn lean_meta_simp_ext_registered(&mut self, n: Name) -> crate::meta::R<bool> {
-        let mut meta = super::Meta::enter(self).expect("the meta layer runs the simp that calls back");
+        let Some(mut meta) = super::Meta::enter(self) else { return Ok(false) };
         let rt = &mut meta.rt;
         let r = (|| -> R<crate::meta::R<bool>> {
             let simp = lean_rt::calls::simp_extension_map_ref(rt)?.borrow().get_owned();
@@ -2337,7 +2338,7 @@ impl<C: Core> Elab<C> {
     /// Whether `n` is a simproc (Lean's `Simp.isSimproc`): a declaration with simproc keys, of the module or an
     /// imported one, or a builtin simproc.
     pub(crate) fn lean_meta_is_simproc(&mut self, n: Name) -> crate::meta::R<bool> {
-        let mut meta = super::Meta::enter(self).expect("the meta layer runs the simp that calls back");
+        let Some(mut meta) = super::Meta::enter(self) else { return Ok(false) };
         let rt = &mut meta.rt;
         let r = (|| -> R<crate::meta::R<bool>> {
             let module = rt.elab().module;
