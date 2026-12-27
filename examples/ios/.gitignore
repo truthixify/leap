@@ -1,0 +1,6 @@
+/.local/
+/target/
+/DerivedData/
+xcuserdata/
+*.xcuserstate
+.DS_Store
